@@ -69,7 +69,7 @@ def test_candidates_and_deepest():
 
 
 def test_watchlist_file_is_cleaned_and_atomic(tmp_path=None):
-    import pathlib, tempfile
+    import pathlib, shutil, tempfile
     d = pathlib.Path(tempfile.mkdtemp(prefix="dbc-wl-"))
     old = MK.WATCHLIST
     try:
@@ -81,6 +81,7 @@ def test_watchlist_file_is_cleaned_and_atomic(tmp_path=None):
         assert MK.load_watchlist() == ["SOL", "BTC"] and not (d / "watchlist.tmp").exists()
     finally:
         MK.WATCHLIST = old
+        shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -6,9 +6,12 @@ watches grow), then polled every 5 s so the forming bar moves. A combined market
 is a ticker on every exchange that lists it (Binance, Bybit, OKX, Coinbase, KuCoin, Bitfinex; spot and
 perpetual; see venues.py): each series is downloaded into its own file, the exchanges in parallel, and
 merged into one series (combined.py) whose dollars are the sum and whose prices are the dollar-weighted
-median of the exchanges that traded each minute. One background worker does all downloads,
+median of the exchanges that traded each minute. An exchange's own market ("binance:spot:BTCUSDT",
+"okx:BTC-USDT-SWAP", "coinbase:BTC-USD": the exchange, then the symbol as it spells it) is one of those
+series by itself, as the exchange reports it. One background worker does all downloads,
 in this order: the market on screen, then the daily instrument-list refresh, then first-candle probes for
-the search index, then the watchlist (data/watchlist.json) so those open instantly next time. Nothing
+the search index, then the watchlist (data/watchlist.json) so those open instantly next time, then once a
+day the clean-up: the data of a chart nobody opened for 30 days is deleted (sweep). Nothing
 runs when no window is open: two minutes after the last page request, when no chart window is on the
 screen either (window_open: a hidden or sleeping window asks rarely or never, but it is still there), the
 worker is told to stop, everything is written to disk and the process exits; the next launch resumes.
@@ -22,7 +25,8 @@ reloads by itself.
                 size that is gone (or d:null) gets the nearest size left (the median day for null), the
                 same pick the page makes; every set when k is absent
   /live?m=      the last two completed bars + the forming bar of every set (polled every 5 s)
-  /search?q=    markets matching what was typed (empty q = the watchlist)
+  /search?q=    the tickers matching what was typed (empty q = the watchlist), each with its charts: the
+                combined one first, then its market on every exchange
   /pick?t=      resolve a ticker to the market with the most history (probes depth if unknown)
   /watchlist?add=T | ?remove=T
   /drawings?m=  the market's saved drawings and their revision (GET), or change some (POST {"upsert": [...], "delete": [ids]})
@@ -80,7 +84,14 @@ CACHE_REFRESH_DAYS = 7                                           # the merge cac
 SIZES_CHECK_S = 3600                                             # a live market's size menu is worked out again this often
 LOAD_THREADS = 4                                                 # a combined market's series files are read this many at a time
 START_GRACE_S = 15                                               # background downloads wait this long after start-up for the page to ask for its market
-POOL = ThreadPoolExecutor(12, thread_name_prefix="live")         # the combined markets' live polls, all exchanges at once
+KEEP_DAYS = 30                                                   # a chart nobody opened for this long has its data deleted (sweep)
+SWEEP_S = 86_400                                                 # the clean-up runs this often ...
+SWEEP_DELAY_S = 60                                               # ... and never sooner than this after start-up (the page asks for its chart first)
+MARK_S = 3600                                                    # a chart on screen stamps its files as in use this often
+GROUPS_MAX = 30                                                  # tickers in one search answer
+SYMBOL_RE = re.compile(r"[\w.:-]{1,40}")                         # an exchange's symbol in a market key: BTC-USDT-SWAP, spot:BTCUSDT, tNEAR:USD
+                                                                 # (letters of any script: some exchanges list tickers in Chinese)
+POOL =ThreadPoolExecutor(12, thread_name_prefix="live")         # the combined markets' live polls, all exchanges at once
 STATIC = HERE / "static"
 PAGE_TYPES = {".js": "application/javascript", ".css": "text/css"}
 
@@ -88,7 +99,8 @@ STATE = {"markets": {}, "stop": False, "restarting": False, "last_req": time.tim
          "build": {}, "update": None, "candidate": None, "candidate_at": 0.0,
          "index": None, "index_status": "loading instruments", "index_first": {}, "index_raw": None, "index_dirty": False,
          "index_stale": False, "index_fetched": 0.0, "index_retry_at": 0.0, "scan_failed": set(), "bg_retry_at": 0.0,
-         "watchlist": [], "watch_done": set()}
+         "watchlist": [], "watch_done": set(), "sweep_at": float("inf")}
+USED = {"files": {}, "swept": 0.0, "dirty": False}               # data/used.json: file name -> when a chart drawn from it was last on screen
 LOCK = threading.RLock()
 GEN = itertools.count(int(time.time() * 1000))                   # every build of a market's bar sets takes the next number (Market.gen):
                                                                  # never one an earlier run of the server handed out
@@ -115,30 +127,49 @@ class Market:
         self.notice = ""                                         # why a market on disk is downloading from scratch (shown until it is live)
         self.retry_at = 0.0                                      # a download that failed is retried after a pause
         self.persist_lock = threading.Lock()                     # one writer per market
-        self.venues = None                                       # all:<T> only: the series it is made of (see plan_all)
-        self.live_rows = {}                                      # all:<T> only: label -> {minute: newest row seen live}
-        self.built_at = 0.0                                      # all:<T> only: when the merged series was last rebuilt
-        self.weights = {}                                        # all:<T> only: label -> its dollars over the last day (its say in live prices)
-        self.built_done = 0                                      # all:<T> only: how many series were done at that merge
-        self.resync_at = 0.0                                     # all:<T> only: an exchange failed, try again after this
-        self.retry_failed = False                                # all:<T> only: the next sync retries just the failed exchanges
+        # The fields below are for the markets drawn from series files (from_series): all:<T> and an exchange's own.
+        self.venues = None                                       # the series it is made of (see plan_all, plan_one)
+        self.live_rows = {}                                      # label -> {minute: newest row seen live}
+        self.built_at = 0.0                                      # when the series were last read and (all:<T>) merged
+        self.weights = {}                                        # label -> its dollars over the last day (its say in live prices)
+        self.built_done = 0                                      # how many series were done at that merge
+        self.resync_at = 0.0                                     # an exchange failed, try again after this
+        self.retry_failed = False                                # the next sync retries just the failed exchanges
         self.replan = False                                      # all:<T> only: an exchange's market list was missing at plan time: plan again
-        self.live_ok = {}                                        # all:<T> only: label -> when its live poll last answered
-        self.live_stale = False                                  # all:<T> only: an exchange missed live minutes: re-merge from the files
+        self.live_ok = {}                                        # label -> when its live poll last answered
+        self.live_stale = False                                  # an exchange missed live minutes: read (and merge) the files again
         self.sizes_at = 0.0                                      # when a live market's size menu is next worked out again (check_sizes)
+        self.used_at = 0.0                                       # when its files were last stamped as in use (mark_used)
 
     @property
     def combined(self) -> bool:
         return self.key.startswith("all:")
 
+    @property
+    def single(self) -> bool:
+        """One exchange's own market, as the exchange reports it (Bybit's keep their older keys and their own path)."""
+        venue = self.key.partition(":")[0]
+        return venue in V.VENUES and venue != "bybit"
+
+    @property
+    def from_series(self) -> bool:
+        """Drawn from the series files venues.py keeps: a combined market, or a single exchange's."""
+        return self.combined or self.single
+
 
 def parse_key(key: str) -> tuple:
-    """'linear:BTCUSDT' -> ('linear', 'BTCUSDT'); 'all:BTC' -> ('all', 'BTC'). Rejects anything else."""
+    """'linear:BTCUSDT' -> ('linear', 'BTCUSDT'); 'all:BTC' -> ('all', 'BTC'); an exchange's own market,
+    'okx:BTC-USDT-SWAP' -> ('okx', 'BTC-USDT-SWAP'): the symbol as that exchange spells it. Rejects anything else."""
     if key.startswith("all:"):
         t = key[4:]
         if not t or not t.isalnum() or t != t.upper():
             raise ValueError(f"bad market key {key!r}")
         return "all", t
+    venue, _, symbol = key.partition(":")
+    if venue in V.VENUES and venue != "bybit":
+        if not SYMBOL_RE.fullmatch(symbol):
+            raise ValueError(f"bad market key {key!r}")
+        return venue, symbol
     return X.parse(key)
 
 
@@ -272,8 +303,8 @@ def on_screen(m: Market, now=None) -> bool:
 
 def persist(m: Market) -> None:
     """Write the market's candles to its parquet (atomic). Serialized per market so two callers never share a .tmp.
-    A combined market is never written: its parts are, by their own syncs, and it is merged again from them."""
-    if m.combined:
+    A market drawn from series files is never written: its series are, by their own syncs, and it is read from them."""
+    if m.from_series:
         return
     with m.persist_lock:
         with LOCK:
@@ -302,6 +333,10 @@ def persist_all() -> None:
         save_index()
     except Exception as e:
         log(f"instrument cache save failed: {type(e).__name__}: {e}")
+    try:
+        save_used()
+    except Exception as e:
+        log(f"used.json save failed: {type(e).__name__}: {e}")
 
 
 def unload(m: Market) -> None:
@@ -324,12 +359,71 @@ def evict() -> None:
             unload(m)
 
 
+_VLISTS = (None, {}, {})                                         # see venue_lists()
+_SIDE_FIRST = {}                                                 # see side_first()
+
+
+def venue_lists() -> tuple:
+    """The other exchanges' market lists as they are on disk (data/venues.json, which plan_all keeps fresh), indexed:
+    ({ticker: its market on each exchange, as V.markets_for gives them}, {(exchange, symbol): its row}). Read again
+    when the file changed; never a request (the search asks on every keystroke, a chart on every poll)."""
+    global _VLISTS
+    p = V.instruments_path()
+    try:
+        stamp = (str(p), p.stat().st_mtime_ns)
+    except OSError:
+        stamp = (str(p), 0)
+    if _VLISTS[0] != stamp:
+        inst = V.cached_instruments() if stamp[1] else {}
+        rows = {(name, r["symbol"]): r for name, lst in inst.items() if name in V.VENUES for r in lst}
+        _VLISTS = (stamp, V.by_ticker(inst, MK.ALIASES), rows)
+    return _VLISTS[1], _VLISTS[2]
+
+
+def shown_symbol(venue: str, symbol: str, kind: str) -> str:
+    """A symbol as its exchange writes it: the series' label without the exchange's name and the kind (BTCUSDT,
+    BTC-USDT-SWAP, XBTUSD)."""
+    v = V.VENUES[venue]
+    try:
+        text = v.label(symbol, kind)
+    except Exception:
+        return symbol
+    text = text[len(v.title) + 1:] if text.startswith(v.title + " ") else text
+    return text[:-len(kind) - 1] if text.endswith(" " + kind) else text
+
+
+def side_first(venue: str, symbol: str):
+    """A downloaded series' first candle (ms), from the notes next to its file (read again only when they changed)."""
+    p = V.side_path(venue, symbol)
+    try:
+        stamp = p.stat().st_mtime_ns
+    except OSError:
+        return None
+    hit = _SIDE_FIRST.get(str(p))
+    if hit is None or hit[0] != stamp:
+        hit = _SIDE_FIRST[str(p)] = (stamp, V.load_side(venue, symbol).get("first"))
+    return hit[1]
+
+
 def market_info(key: str) -> dict:
+    """What the page shows of a market: its ticker and name, the kind (all | spot | perp), and where it trades
+    (venue: an exchange's name, empty for a combined market)."""
     category, symbol = parse_key(key)
-    info = {"key": key, "ticker": symbol, "name": "", "kind": "all" if category == "all" else "spot" if category == "spot" else "perp",
-            "symbol": "" if category == "all" else symbol, "quote": "", "first": None, "stock": False, "found": False}
-    idx = STATE["index"]
-    if idx:
+    idx = STATE["index"] or []
+    if category in V.VENUES:                                     # an exchange's own market
+        row = venue_lists()[1].get((category, symbol))
+        base = row["base"].upper() if row else ""
+        kind = row["kind"] if row else "spot"
+        info = {"key": key, "ticker": MK.ALIASES.get(base, base) or symbol, "name": "", "kind": kind,
+                "symbol": shown_symbol(category, symbol, kind), "quote": row["quote"] if row else "", "first": None,
+                "stock": False, "found": bool(row), "venue": V.VENUES[category].title}
+        r = next((r for r in idx if r["ticker"] == info["ticker"]), None)
+        if r:
+            info.update(name=r["name"], stock=r["stock"])
+    else:
+        info = {"key": key, "ticker": symbol, "name": "", "kind": "all" if category == "all" else "spot" if category == "spot" else "perp",
+                "symbol": "" if category == "all" else symbol, "quote": "", "first": None, "stock": False, "found": False,
+                "venue": "" if category == "all" else "Bybit"}
         for r in idx:
             if category == "all" and r["ticker"] == symbol:
                 info.update({"name": r["name"], "stock": r["stock"], "found": True})
@@ -345,12 +439,17 @@ def meta_of(m: Market) -> dict:
     out = dict(m.meta, gen=m.gen, sync=m.sync, progress=m.progress, updated=m.updated, live_err=m.live_err[:120], notice=m.notice,
                build=build_tag(STATE["build"]), update=STATE["update"], market=market_info(m.key),
                index_status=STATE["index_status"], source=source_text(m))
-    if m.combined:
+    if m.from_series:
         out["venues"] = [{k: s.get(k) for k in ("label", "status", "pct", "n", "first", "exact", "note")} for s in (m.venues or [])]
     return out
 
 
 def source_text(m: Market) -> str:
+    if m.single:
+        venue, symbol = parse_key(m.key)
+        label = m.venues[0]["label"] if m.venues else f"{V.VENUES[venue].title} {symbol}"
+        return (f"{label}, 1-minute candles as the exchange reports them, dollars = " +
+                ("exchange-reported turnover" if V.VENUES[venue].exact_dollars else "volume × close (the exchange reports coin volume only)"))
     if m.combined:
         parts = [s["label"] for s in (m.venues or []) if not s["status"].startswith("absent") and s.get("n")]
         approx = [s["label"] for s in (m.venues or []) if not s.get("exact", True) and s.get("n")]
@@ -488,6 +587,8 @@ def next_job(current=None):
             for t in STATE["watchlist"]:
                 if t not in STATE["watch_done"]:
                     return ("watch", t)
+            if now >= STATE["sweep_at"] and any(on_screen(m, now) for m in STATE["markets"].values()):
+                return ("sweep", None)                           # (with a chart on screen: the page has said which one it wants)
     return None
 
 
@@ -496,7 +597,7 @@ def preempted(job) -> bool:
 
 
 def sync_market(m: Market, job) -> None:
-    if m.combined:
+    if m.from_series:
         only, m.retry_failed = m.retry_failed, False
         return sync_all(m, job, only_failed=only)
     if m.cd is None:
@@ -575,14 +676,11 @@ def sync_market(m: Market, job) -> None:
         log(f"{m.key}: backfill paused at {m.progress['at'] if m.progress else '?'}")
 
 
-# ---------------------------------------------------------------- combined markets: all:<TICKER>
+# ---------------------------------------------------------------- markets drawn from series files: all:<TICKER>, and an exchange's own
 
-def plan_all(ticker: str, lists_max_age_s: float = V.REFRESH_S) -> tuple:
-    """The series a combined market is made of: one spot and one perp per exchange. On Bybit, the deepest
-    market of each kind whose display ticker is exactly this one (USDT first; 1000x contracts are left out
-    because their prices are not the coin's). Each entry tracks its own download: status queued | syncing |
-    done | paused | absent: why | failed: why. Returns (series, exchanges whose market list is missing).
-    lists_max_age_s = infinity: the exchanges' market lists as they are on disk, however old (no request)."""
+def bybit_series(ticker: str) -> list:
+    """Bybit's part of a combined market: the deepest market of each kind whose display ticker is exactly this one
+    (USDT first; 1000x contracts are left out because their prices are not the coin's)."""
     series = []
     exact = [r for r in MK.candidates(STATE["index"] or [], ticker) if r["ticker"] == ticker and r.get("first") != 0]
     for kind in ("perp", "spot"):
@@ -590,6 +688,21 @@ def plan_all(ticker: str, lists_max_age_s: float = V.REFRESH_S) -> tuple:
         if rows:
             r = min(rows, key=lambda r: (r.get("first") or float("inf"), r["quote"] != "USDT"))
             series.append({"venue": "bybit", "symbol": r["key"], "kind": kind, "list_ms": 0})
+    return series
+
+
+def tracked(s: dict) -> dict:
+    """A series with what tracks its download: status queued | syncing | done | paused | absent: why | failed: why."""
+    v = V.VENUES[s["venue"]]
+    s.update(label=v.label(s["symbol"], s["kind"]), exact=v.exact_dollars, status="queued", pct=None, n=0, first=None, note="")
+    return s
+
+
+def plan_all(ticker: str, lists_max_age_s: float = V.REFRESH_S) -> tuple:
+    """The series a combined market is made of: one spot and one perp per exchange (Bybit's: bybit_series). Each
+    entry tracks its own download (tracked). Returns (series, exchanges whose market list is missing).
+    lists_max_age_s = infinity: the exchanges' market lists as they are on disk, however old (no request)."""
+    series = bybit_series(ticker)
     try:
         inst = V.load_instruments(lists_max_age_s)
     except Exception as e:
@@ -599,10 +712,27 @@ def plan_all(ticker: str, lists_max_age_s: float = V.REFRESH_S) -> tuple:
     for g in V.markets_for(ticker, inst, MK.ALIASES):
         if g["venue"] != "bybit":
             series.append({"venue": g["venue"], "symbol": g["symbol"], "kind": g["kind"], "list_ms": g["list_ms"]})
-    for s in series:
-        v = V.VENUES[s["venue"]]
-        s.update(label=v.label(s["symbol"], s["kind"]), exact=v.exact_dollars, status="queued", pct=None, n=0, first=None, note="")
-    return series, missing
+    return [tracked(s) for s in series], missing
+
+
+def plan_one(venue: str, symbol: str) -> dict:
+    """The one series of an exchange's own market. The symbol has to be on that exchange's market list, where the
+    list is on disk (without one, the exchange itself says whether it knows the symbol); a market that left the
+    list still opens while its file is here."""
+    rows = venue_lists()[1]
+    row = rows.get((venue, symbol))
+    if row is None and any(v == venue for v, _ in rows) and not V.path(venue, symbol).exists():
+        raise LookupError(f"{V.VENUES[venue].title} does not list {symbol}")
+    try:
+        return tracked({"venue": venue, "symbol": symbol, "kind": row["kind"] if row else "spot", "list_ms": (row or {}).get("list_ms", 0)})
+    except ValueError as e:                                      # not a symbol of that exchange at all
+        raise LookupError(str(e))
+
+
+def ticker_series(ticker: str) -> list:
+    """A combined market's series as the market lists in memory and on disk give them (no request, nothing tracked):
+    what plan_all would pick."""
+    return bybit_series(ticker) + venue_lists()[0].get(ticker, [])
 
 
 def latest_price(s: dict):
@@ -637,11 +767,29 @@ def cache_paths(ticker: str) -> tuple:
     return p, p.with_suffix(".json")
 
 
+def single_frame(m: Market) -> pd.DataFrame:
+    """An exchange's own market: its one series from disk, as the exchange reports it (nothing merged, trimmed or
+    repaired: that is what the combined chart is for)."""
+    s = m.venues[0]
+    try:
+        f = V.load(s["venue"], s["symbol"])
+    except X.Damaged as e:
+        log(f"{m.key}: {s['label']} unreadable ({e}), downloading it again")
+        V.set_aside(s["venue"], s["symbol"])
+        m.notice = "the saved file was damaged (power cut?), downloading it again"
+        f = V.load(s["venue"], s["symbol"])
+    s["n"], s["first"] = int(len(f)), (int(f["ts"].iloc[0]) if len(f) else None)
+    m.weights = {s["label"]: 1.0}
+    return f
+
+
 def merged_frame(m: Market) -> pd.DataFrame:
     """Every series from disk, trimmed to the history that is the same coin (combined.trust, against Bybit's perp,
     else Bybit's spot, else the longest series), merged. The merge up to the start of the last complete day
     is cached in data/all_<T>.parquet: when no series changed before that point only the days after it are
-    merged again (BTC: seconds instead of a minute)."""
+    merged again (BTC: seconds instead of a minute). An exchange's own market: single_frame."""
+    if m.single:
+        return single_frame(m)
     _, ticker = parse_key(m.key)
     order = {v: i for i, v in enumerate(V.PRIORITY)}
     parts = sorted([s for s in m.venues if not s["status"].startswith("absent")], key=lambda s: (s["kind"] != "perp", order.get(s["venue"], 9)))
@@ -742,7 +890,10 @@ def rebuild_all(m: Market) -> None:
         m.first_ms = int(cd.ts[0]) if cd.n else None
         m.built_at = m.updated = time.time()
         m.built_done = sum(1 for s in m.venues or [] if s["status"] == "done")
-    log(f"{m.key}: merged {cd.n:,} minutes from {sum(1 for s in m.venues if s.get('n'))} series in {time.time() - t0:.1f}s")
+    if m.single:
+        log(f"{m.key}: {cd.n:,} minutes read in {time.time() - t0:.1f}s")
+    else:
+        log(f"{m.key}: merged {cd.n:,} minutes from {sum(1 for s in m.venues if s.get('n'))} series in {time.time() - t0:.1f}s")
 
 
 def show_disk(m: Market, ticker: str) -> None:
@@ -824,10 +975,15 @@ def sync_all(m: Market, job, build: bool = True, only_failed: bool = False) -> N
     While a long first download runs the chart is re-merged every REBUILD_S so it keeps growing. A series
     that fails is retried after RESYNC_S; one an exchange does not have is left out for good.
     build=False (the background watchlist job): download only, the merge happens when the chart is opened.
-    only_failed: the retry of exchanges that failed last time; the others are left alone (no re-merge unless one recovers)."""
-    _, ticker = parse_key(m.key)
+    only_failed: the retry of exchanges that failed last time; the others are left alone (no re-merge unless one recovers).
+    An exchange's own market goes the same way with its one series: nothing to plan from other lists, nothing merged."""
     stop = lambda: preempted(job)
-    if m.venues is None or m.replan:
+    if m.single:
+        if m.venues is None:
+            m.venues = [plan_one(*parse_key(m.key))]             # (a LookupError: the worker marks the market failed)
+            log(f"{m.key}: {m.venues[0]['label']}")
+    elif m.venues is None or m.replan:
+        _, ticker = parse_key(m.key)
         if STATE["index"] is None:                               # Bybit's list is not in yet (first launch, slow network): plan later
             m.retry_at = time.time() + 5
             return
@@ -896,9 +1052,10 @@ def sync_all(m: Market, job, build: bool = True, only_failed: bool = False) -> N
             if not build or not (done or any(s.get("grew") for s in live)):
                 continue
             behind = m.cd is None or not m.cd.n or int(m.cd.ts[m.cd.n - 1]) < (time.time() - LIVE_GAP_S * 3) * 1000
-            if done and (m.sets is None or (behind and len(done) > m.built_done)):
+            early = m.single and m.sets is None and V.path(live[0]["venue"], live[0]["symbol"]).exists()   # an exchange's own market, still
+            if done and (m.sets is None or (behind and len(done) > m.built_done)):                         # empty: as soon as rows are on disk
                 rebuild_all(m)                                   # an empty or out-of-date chart: as soon as an exchange is in
-            elif time.time() - m.built_at > REBUILD_S and not stop():
+            elif (early or time.time() - m.built_at > REBUILD_S) and not stop():
                 for s in done:                                   # their files end where they finished: catch them up first
                     if not stop():
                         refresh_tail(m, s, stop)
@@ -909,7 +1066,7 @@ def sync_all(m: Market, job, build: bool = True, only_failed: bool = False) -> N
     failed = [s for s in m.venues if s["status"].startswith("failed")]
     recovered = only_failed and any(s["status"] == "done" for g in groups.values() for s in g)
     if build and not stop() and (recovered or not only_failed):
-        if m.progress:                                           # every download is in: what is left is the merge, and the page says so
+        if m.progress and m.combined:                            # every download is in: what is left is the merge, and the page says so
             m.progress = dict(m.progress, merging=True)
         rebuild_all(m)
     for s in m.venues:
@@ -920,17 +1077,20 @@ def sync_all(m: Market, job, build: bool = True, only_failed: bool = False) -> N
             log(f"{m.key}: paused")
         elif not build:
             m.sync = "queued"
+        elif m.sets is None and m.single and m.venues[0]["status"].startswith("absent"):
+            m.sync = "failed: " + m.venues[0]["status"][len("absent: "):]   # the exchange does not have it: nothing to wait for
         elif m.sets is None:                                     # nothing on any exchange yet (network down?): try again in a while
             m.retry_at = time.time() + 30
         else:
             m.sync = "live"
             m.synced = True
+            m.notice = ""
             m.live_rows = {}
             m.live_ok = {s["label"]: time.time() for s in m.venues if s["status"] == "done"}
             m.live_stale = False
             m.resync_at = time.time() + (RESYNC_S if failed else REPLAN_S) if failed or m.replan else 0.0
             n_done = sum(1 for s in m.venues if s["status"] == "done")
-            log(f"{m.key}: live with {m.cd.n:,} merged minutes from {n_done} series" + (f", {len(failed)} failed" if failed else ""))
+            log(f"{m.key}: live with {m.cd.n:,} " + ("minutes" if m.single else f"merged minutes from {n_done} series") + (f", {len(failed)} failed" if failed else ""))
 
 
 def live_rows_all(m: Market) -> tuple:
@@ -970,6 +1130,8 @@ def live_rows_all(m: Market) -> tuple:
         for t in [t for t in known if t < newest - 10 * B.MINUTE]:
             del known[t]
         lists.append([known[t] for t in sorted(known) if t >= newest - 2 * B.MINUTE])
+    if m.single:                                                 # an exchange's own market: its rows as they are
+        return [[int(r[0])] + [float(x) for x in r[1:7]] for r in lists[0]] if lists else [], err
     weights = [m.weights.get(s["label"], 0.0) for s in done]
     rows = C.merge_rows(lists, weights)
     cd = m.cd
@@ -1028,6 +1190,117 @@ def watch_job(ticker: str) -> None:
         unload(m)
 
 
+# ---------------------------------------------------------------- clean-up: the data of charts nobody opens any more
+
+def used_path() -> Path:
+    return X.DATA / "used.json"
+
+
+def load_used() -> None:
+    try:
+        d = json.loads(used_path().read_text(encoding="utf-8"))
+        files = {k: float(v) for k, v in d["files"].items() if isinstance(v, (int, float))}
+        swept = float(d.get("swept") or 0)
+    except Exception:                                            # none yet (or unreadable): every file counts from when it was last written
+        files, swept = {}, 0.0
+    with LOCK:
+        USED.update(files=files, swept=swept, dirty=False)
+
+
+def save_used() -> None:
+    with LOCK:
+        if not USED["dirty"]:
+            return
+        USED["dirty"] = False
+        body = json.dumps({"swept": USED["swept"], "files": USED["files"]}, separators=(",", ":")).encode()
+    try:
+        X.write_durably(used_path(), lambda f: f.write(body))
+    except Exception:
+        USED["dirty"] = True                                     # retried on the next persist / exit
+        raise
+
+
+def files_of(m: Market) -> list:
+    """The data files a market is drawn from (a combined one: its series' files and its merge cache)."""
+    category, symbol = parse_key(m.key)
+    if m.combined:
+        series = ticker_series(symbol) if m.venues is None else [s for s in m.venues if not s["status"].startswith("absent")]
+        return [V.path(s["venue"], s["symbol"]) for s in series] + [cache_paths(symbol)[0]]
+    return [V.path(category, symbol)] if m.single else [X.path(m.key)]
+
+
+def mark_used(m: Market, now: float) -> None:
+    """A chart is on screen: its files are in use now (stamped every MARK_S while it stays there). Never raises."""
+    if now - m.used_at < MARK_S:
+        return
+    m.used_at = now
+    try:
+        names = [p.name for p in files_of(m)]
+    except Exception as e:
+        log(f"{m.key}: files not stamped as in use: {type(e).__name__}: {e}")
+        return
+    with LOCK:
+        for name in names:
+            USED["files"][name] = now
+        USED["dirty"] = True
+
+
+def sweep(now=None) -> list:
+    """Delete the data of charts nobody opened for KEEP_DAYS: the downloaded series and the merge caches (*.parquet
+    in the data folder, with the notes next to them). A file was last in use when a chart drawn from it was on
+    screen (mark_used) or, if that is later, when it was last written (a download somebody asked for). Kept whatever
+    their age: the files of the watchlist's tickers, and of every market that is loaded, downloading, or was asked
+    for in the last day. Everything else in the folder stays (drawings, settings, indicators, the market lists, a
+    damaged file set aside); a chart that lost its data downloads it again when it is opened. Returns the deleted
+    files' names."""
+    now = now or time.time()
+    tickers, rows = venue_lists()
+    if STATE["index"] is None or not rows:                       # the market lists say which files the watchlist is made of:
+        return []                                                # without them nothing is judged
+    keep, idle = set(), []
+    try:
+        for t in list(STATE["watchlist"]):
+            keep.add(cache_paths(t)[0].name)
+            keep.update(V.path(s["venue"], s["symbol"]).name for s in ticker_series(t))
+        with LOCK:
+            markets = list(STATE["markets"].values())
+        for m in markets:
+            if m.cd is not None or m.sync in ("loading", "backfilling") or now - m.last_req < SWEEP_S:
+                keep.update(p.name for p in files_of(m))
+            else:
+                idle.append((m, [p.name for p in files_of(m)]))
+    except Exception as e:                                       # what must stay is not known for sure: nothing goes
+        log(f"clean-up skipped: {type(e).__name__}: {e}")
+        return []
+    removed = []
+    for p in sorted(X.DATA.glob("*.parquet")):
+        if p.name in keep:
+            continue
+        side = p.with_suffix(".json")
+        with LOCK:
+            seen = USED["files"].get(p.name, 0.0)
+        try:
+            written = max(f.stat().st_mtime for f in (p, side) if f.exists())   # (a file's notes are written at every sync,
+            if now - max(seen, written) < KEEP_DAYS * 86_400:                    # its rows only when new ones came)
+                continue
+            for f in (p, side):
+                f.unlink(missing_ok=True)
+            removed.append(p.name)
+        except (OSError, ValueError) as e:                       # held open, gone meanwhile: the next clean-up sees it again
+            log(f"clean-up: {p.name} left as it is: {type(e).__name__}: {e}")
+    with LOCK:
+        for name in [n for n in USED["files"] if not (X.DATA / n).exists()]:
+            del USED["files"][name]
+        for m, names in idle:                                    # a market not in use that lost a file starts over when it is asked for
+            if STATE["markets"].get(m.key) is m and now - m.last_req >= SWEEP_S and any(n in removed for n in names):
+                del STATE["markets"][m.key]
+        USED["swept"], USED["dirty"] = now, True
+    if removed:
+        log(f"clean-up: {len(removed)} files of charts not opened for {KEEP_DAYS} days deleted: " + ", ".join(removed))
+    save_used()
+    return removed
+
+
 def worker() -> None:
     try:
         try:
@@ -1048,6 +1321,9 @@ def worker() -> None:
                     refresh_index()
                 elif kind == "scan":
                     scan_batch()
+                elif kind == "sweep":
+                    STATE["sweep_at"] = time.time() + SWEEP_S    # (set first: a clean-up that fails waits a day like any other)
+                    sweep()
                 else:
                     watch_job(arg)
             except LookupError as e:                             # Bybit rejects the symbol: no point retrying
@@ -1083,7 +1359,9 @@ def live_loop() -> None:
         time.sleep(POLL_S)
         now = time.time()
         for m in list(STATE["markets"].values()):
-            downloading = m.combined and m.sync == "backfilling" and m.sets is not None   # a long download: the newest
+            if on_screen(m, now):
+                mark_used(m, now)
+            downloading = m.from_series and m.sync == "backfilling" and m.sets is not None   # a long download: the newest
             if (m.sync != "live" and not downloading) or m.cd is None or not on_screen(m, now) or not m.cd.n:   # minutes stay live
                 continue
             if downloading:
@@ -1100,29 +1378,29 @@ def live_loop() -> None:
                 except Exception as e:
                     m.live_err = type(e).__name__
                 continue
-            if m.combined and m.resync_at and now > m.resync_at:  # an exchange failed last time: the worker tries it again
+            if m.from_series and m.resync_at and now > m.resync_at:   # an exchange failed last time: the worker tries it again
                 m.resync_at = 0.0
                 m.retry_failed = True
                 m.sync = "backfilling"
                 continue
             try:
                 err = ""
-                if m.combined:
+                if m.from_series:
                     rows, err = live_rows_all(m)
                 else:
                     rows = X.latest(m.key, 3)
                 with LOCK:
                     cd = m.cd
                     last = int(cd.ts[cd.n - 1])
-                if m.combined and m.live_stale and now - m.built_at > REBUILD_S:
+                if m.from_series and m.live_stale and now - m.built_at > REBUILD_S:
                     with LOCK:                                   # an exchange (or the machine) missed minutes: the worker
                         m.sync = "backfilling"                   # catches every file up and merges again
                     continue
-                if not m.combined and rows and rows[-1][0] - last >= X.WINDOW:   # missed minutes (a long sleep): the worker walks them
+                if not m.from_series and rows and rows[-1][0] - last >= X.WINDOW:   # missed minutes (a long sleep): the worker walks them
                     with LOCK:
                         m.sync = "backfilling"
                     continue
-                if rows and rows[0][0] > last + B.MINUTE and not m.combined:
+                if rows and rows[0][0] > last + B.MINUTE and not m.from_series:
                     rows = X.fetch(m.key, last, rows[-1][0])     # a few missed minutes: one request refills them
                 if not rows:
                     m.live_err = err
@@ -1407,23 +1685,66 @@ class H(http.server.BaseHTTPRequestHandler):
         return out
 
     def search(self, qs: str) -> dict:
+        """The tickers matching what was typed (nothing typed: the watchlist), best match first, each with every
+        chart of it: see ticker_group."""
         idx = STATE["index"]
         if not idx:
-            return {"rows": [], "status": STATE["index_status"], "watchlist": STATE["watchlist"]}
-        qs = qs.strip()
+            return {"groups": [], "status": STATE["index_status"], "watchlist": STATE["watchlist"]}
+        listed = venue_lists()[0]
+        bybit = {}
+        for r in idx:
+            bybit.setdefault(r["ticker"], []).append(r)
+        qs = qs.strip().upper()
         if qs:
-            rows = MK.search(idx, qs)
-        else:                                                    # the watchlist, best market first where known, each market once
-            rows, seen = [], set()
-            for t in STATE["watchlist"]:
-                cands = MK.candidates(idx, t)
-                best = MK.deepest(cands)
-                for r in ([best] + [c for c in cands if c is not best] if best else cands):
-                    if r["key"] not in seen:
-                        seen.add(r["key"])
-                        rows.append(r)
-        return {"rows": self.decorate(rows), "status": "ok", "watchlist": STATE["watchlist"],
+            order = list(dict.fromkeys(r["ticker"] for r in MK.search(idx, qs)))
+            others = sorted((t for t in listed if t.startswith(qs) and t not in bybit and t not in MK.ALIASES),   # not on Bybit (and
+                            key=lambda t: (len(t), t))                                                           # not another name of one that is)
+            k = next((i for i, t in enumerate(order) if not t.startswith(qs)), len(order))   # they rank as the tickers that start
+            exact = others[:1] if others and others[0] == qs else []                         # with what was typed do: before a
+            order = exact + order[:k] + others[len(exact):] + order[k:]                      # match by name; the very ticker, first
+        else:
+            order = list(STATE["watchlist"])
+        try:
+            on_disk = {e.name for e in os.scandir(X.DATA)}
+        except OSError:
+            on_disk = set()
+        groups = [ticker_group(t, bybit.get(t, []), listed.get(t, []), on_disk) for t in order if t.isalnum()][:GROUPS_MAX]
+        return {"groups": groups, "status": "ok", "watchlist": STATE["watchlist"],
                 "pending": len(scan_pending()), "stale": STATE["index_stale"]}
+
+
+def ticker_group(ticker: str, bybit: list, listed: list, on_disk: set) -> dict:
+    """A ticker as the search shows it: its combined chart, then its market on every exchange (spot, then perp;
+    exchanges in V.PRIORITY order; Bybit's with every quote it has), each with what is known without asking anyone:
+    since when it has candles, whether its data is on disk, and its download's state when it is in memory.
+    bybit = the index rows with this ticker, listed = its markets on the other exchanges (venue_lists)."""
+    def state(key):
+        m = STATE["markets"].get(key)
+        return m.sync if m else ""
+
+    markets = []
+    for r in bybit:
+        if r.get("first") == 0:                                  # Bybit lists it without a single candle
+            continue
+        markets.append({"key": r["key"], "venue": "bybit", "kind": r["kind"], "symbol": r["symbol"], "quote": r["quote"],
+                        "first": r.get("first"), "have": X.path(r["key"]).name in on_disk})
+    for g in listed:
+        if not SYMBOL_RE.fullmatch(g["symbol"]):                 # (no key can name it)
+            continue
+        have = V.path(g["venue"], g["symbol"]).name in on_disk
+        markets.append({"key": f"{g['venue']}:{g['symbol']}", "venue": g["venue"], "kind": g["kind"],
+                        "symbol": shown_symbol(g["venue"], g["symbol"], g["kind"]), "quote": g["quote"],
+                        "first": (side_first(g["venue"], g["symbol"]) if have else None) or g.get("list_ms") or None, "have": have})
+    rank = {v: i for i, v in enumerate(V.PRIORITY)}
+    markets.sort(key=lambda x: (rank.get(x["venue"], len(rank)), x["kind"] != "spot", x["quote"] != "USDT", x["symbol"]))
+    for x in markets:
+        x.update(venue=V.VENUES[x["venue"]].title, status=state(x["key"]))
+    key = f"all:{ticker}"
+    return {"ticker": ticker, "name": bybit[0]["name"] if bybit else "", "stock": bool(bybit and bybit[0]["stock"]),
+            "watch": ticker in STATE["watchlist"],
+            "combined": {"key": key, "kinds": [k for k in ("spot", "perp") if any(x["kind"] == k for x in markets)],
+                         "venues": len({x["venue"] for x in markets}), "have": cache_paths(ticker)[0].name in on_disk, "status": state(key)},
+            "markets": markets}
 
 
 def migrate() -> None:
@@ -1452,6 +1773,8 @@ def main() -> None:
     migrate()
     STATE["watchlist"] = MK.load_watchlist()
     STATE["started"] = time.time()                               # (the port may have been waited for)
+    load_used()
+    STATE["sweep_at"] = max(STATE["started"] + SWEEP_DELAY_S, USED["swept"] + SWEEP_S)
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=live_loop, daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()

@@ -34,7 +34,8 @@ MAX_SCRIPT = 1_000_000                                           # characters of
 MAX_SCRIPTS = 200
 MAX_BODY = 4_000_000                                             # bytes of one POST
 MAX_DRAWINGS = 5_000                                             # per market
-KEY_RE = re.compile(r"[a-z]+:[A-Za-z0-9._-]{1,40}")              # market keys: linear:BTCUSDT, spot:PUMPUSDT
+KEY_RE = re.compile(r"[a-z]+:[\w.:-]{1,40}")                     # market keys: all:BTC, linear:BTCUSDT, binance:spot:BTCUSDT, okx:BTC-USDT-SWAP
+                                                                 # (letters of any script: some exchanges list tickers in Chinese)
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
 _LOCK = threading.Lock()

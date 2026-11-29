@@ -27,8 +27,11 @@ amount of market activity. TradingView does not draw them, so this does.
   2014-11/12, 2015-05, 2016-04/05; ETH 2016-04/05). Coinbase's minutes go back to its opening day 2015-01-26
   and Binance's oldest perps to their listing (BTC 2019-09), before the archive starts. The header says how
   many exchanges and markets are in; hover it for the list.
-* **Any ticker.** Type `PUMP`, `HYPE`, `NVDA`… Enter opens the combined chart; the picker also lists each
-  Bybit spot/perp market on its own, with how far back it goes.
+* **Any ticker, and each exchange by itself.** Type `PUMP`, `HYPE`, `NVDA`… The list shows the ticker's
+  combined chart first, then its market on every exchange, spot and perpetual ("BTC spot Coinbase", "BTC perp
+  Binance"…). Each of those is a chart of its own, with its own bar sizes, showing that exchange's candles as it
+  reports them (nothing merged or repaired). Enter opens the combined chart; a chart's data is downloaded the
+  first time it is opened. The top bar says which chart is on screen: "combined", or the exchange and kind.
 * **Free data, no keys:** public 1-minute candles with exchange-reported turnover (Coinbase, Bitstamp, Kraken
   and Bitfinex report coin volume, so their dollars are volume × close), from each market's first trade to the current
   minute, polled every 5 s so the forming bar moves. Binance's history comes from its public archive
@@ -113,6 +116,9 @@ amount of market activity. TradingView does not draw them, so this does.
   tickers open instantly later. Everything else is fetched the first time you pick it, all exchanges at once,
   and the chart grows while the download runs (a few minutes for a young coin; hours for the full BTC history
   on every exchange, because OKX and Coinbase hand out 300 minutes a request).
+* **Data nobody opens is deleted.** Once a day, while the app is open, the downloaded data of every chart that
+  was not opened for 30 days is removed; it is downloaded again the next time the chart is opened. The
+  watchlist's tickers are kept whatever their age. Drawings, settings and indicators are never touched.
 * Updates itself: when the files on disk change, a banner offers **Update now**, which reloads the page or
   restarts the server in place, without closing the window.
 
@@ -130,7 +136,7 @@ Needs Python 3.10+ with `numpy`, `pandas` and `pyarrow` (`pip install -r require
 Candles are stored per market in `data/` (about 16 MB per market-year; the full BTC perpetual history is
 ~110 MB). `data/watchlist.json` holds the watchlist; edit it or use the ☆ button. Your drawings are in
 `data/drawings.json`, the chart settings in `data/settings.json` and the indicators loaded from a file in
-`data/indicators/`.
+`data/indicators/`. `data/used.json` notes when each market file was last on screen (for the 30-day clean-up).
 
 Every file in `data/` is written to a temporary file, forced to the disk, then swapped in, so a crash or a
 power cut leaves either the old version or the new one. A market file that is damaged anyway (for example
@@ -157,7 +163,7 @@ Time bars are the usual candles with weeks starting Monday 00:00 UTC and months 
 | `venues.py` | the other exchanges' 1-minute candles (Binance archive + REST + websocket, OKX, Coinbase, Bitstamp, Kraken archive + trades + OHLC, KuCoin, Bitfinex with its coarser candles for minute holes, and Bybit wrapped alike); one parquet per series in `data/<exchange>_<symbol>.parquet`; resumable syncs; which market means a ticker on each exchange |
 | `combined.py` | the merge (dollars summed, dollar-weighted median prices), the repair of bad prints no second exchange confirms, and the same-coin history check |
 | `bars.py` | dollar bars and time bars from the candles, incrementally as new minutes arrive; per-market size menu |
-| `server.py` | local HTTP server: `/bars?m=&k=` (full history of the set shown), `/live?m=` (last bars + forming bar), `/search?q=`, `/pick?t=`, `/watchlist`, `/drawings?m=`, `/settings`, `/scripts`, `/static/…`, `/ping`, `/restart`; one download worker (on-screen market first, then depth probes, then the watchlist); idle exit |
+| `server.py` | local HTTP server: `/bars?m=&k=` (full history of the set shown), `/live?m=` (last bars + forming bar), `/search?q=`, `/pick?t=`, `/watchlist`, `/drawings?m=`, `/settings`, `/scripts`, `/static/…`, `/ping`, `/restart`; one download worker (on-screen market first, then depth probes, then the watchlist, then the daily clean-up of data not opened for 30 days); idle exit |
 | `userdata.py` | saved drawings (per market), chart settings and indicators loaded from a file, written crash-safe like the candles; only the app's own page may change them |
 | `index.html` | the page layout: top bar, drawing toolbar, chart |
 | `static/app.js` | loading and live-updating the chart, ticker picker, watchlist, stats, legend, update banner |
@@ -169,10 +175,12 @@ Time bars are the usual candles with weeks starting Monday 00:00 UTC and months 
 | `static/window.js` | the app window's size and place, remembered between launches |
 | `static/ui.js`, `static/app.css` | color picker, menus, dialogs; the page's styles |
 | `lightweight-charts.js` | TradingView Lightweight Charts v5.2.1, vendored (Apache-2.0, logo must stay) |
-| `tests/` | bar-cutting, search, crash-safety, saved-drawings and exchange/merge tests: `python tests/test_bars.py`, `python tests/test_markets.py`, `python tests/test_storage.py`, `python tests/test_userdata.py`, `python tests/test_venues.py`; the Pine engine and the loaded indicators in a headless Edge or Chrome: `python tests/test_pine.py`, `python tests/test_scripts.py` (or `pytest`) |
+| `tests/` | bar-cutting, search, crash-safety, saved-drawings and exchange/merge tests: `python tests/test_bars.py`, `python tests/test_markets.py`, `python tests/test_storage.py`, `python tests/test_userdata.py`, `python tests/test_venues.py`, `python tests/test_combined_server.py`, `python tests/test_exchange_charts.py` (one exchange's chart, the search list, the clean-up); the Pine engine and the loaded indicators in a headless Edge or Chrome: `python tests/test_pine.py`, `python tests/test_scripts.py` (or `pytest`) |
 
-Market keys are `linear:SYMBOL` (perpetual) or `spot:SYMBOL`; the page keeps the current one in the URL
-hash, so `http://127.0.0.1:8793/#spot:PUMPUSDT` opens that market directly.
+Market keys are `all:TICKER` (the combined chart), `<exchange>:<symbol>` for one exchange's market, the
+symbol spelled as that exchange spells it (`binance:spot:BTCUSDT`, `okx:BTC-USDT-SWAP`, `coinbase:BTC-USD`),
+and for Bybit `linear:SYMBOL` (perpetual) or `spot:SYMBOL`. The page keeps the current one in the URL hash,
+so `http://127.0.0.1:8793/#coinbase:BTC-USD` opens that chart directly.
 
 ## Developing without breaking the running app
 

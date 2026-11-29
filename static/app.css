@@ -15,7 +15,9 @@ svg{display:block}
 .tb:disabled{color:var(--tx3);opacity:.45;cursor:default}
 .tb.icon{width:2.1rem;padding:0;justify-content:center}
 .tb.icon svg{width:1.5rem;height:1.5rem}
-#tick{font-weight:700;font-size:1.1rem;color:var(--tx);letter-spacing:.01em;padding:.25rem .6rem}
+#tick{font-weight:700;font-size:1.1rem;color:var(--tx);letter-spacing:.01em;padding:.25rem .6rem;align-items:baseline;gap:.45rem;white-space:nowrap}
+#tSub{font-weight:500;font-size:.82rem;color:var(--tx2);letter-spacing:0}
+#tSub:empty{display:none}
 #star{color:var(--tx3);font-size:1.2rem}
 #star.on{color:var(--warn)}
 #bInd{gap:.4rem;font-weight:600;font-size:.95rem;white-space:nowrap}
@@ -108,21 +110,30 @@ main{flex:1;min-height:0;display:flex}
 #picker.show{display:flex}
 #pbox{width:40rem;max-width:95%;max-height:80%;display:flex;flex-direction:column;background:var(--s1);border:1px solid var(--bd);border-radius:.86rem;box-shadow:0 12px 40px rgba(0,0,0,.6)}
 #q{background:var(--s2);color:var(--tx);border:0;border-bottom:1px solid var(--bd);border-radius:.86rem .86rem 0 0;padding:.86rem 1rem;font:inherit;font-size:1.15rem;outline:none}
-#res{overflow:auto;padding:.43rem 0}
+#res{overflow:auto;padding:.43rem 0;scrollbar-width:thin;scrollbar-color:var(--bd2) transparent}
 #res .hint{padding:.7rem 1rem;color:var(--tx3);font-size:.9rem}
 .grp{padding:.43rem 1rem;border-bottom:1px solid var(--s2)}
 .grp:last-child{border-bottom:0}
 .gh{display:flex;align-items:baseline;gap:.57rem}
 .gh b{font-size:1.07rem}
 .gh span{color:var(--tx3);font-size:.9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gh em{margin-left:auto;font-style:normal;color:var(--tx3);font-size:.82rem;white-space:nowrap}
-.gm{display:flex;flex-wrap:wrap;gap:.43rem;margin-top:.3rem}
-.gm button{background:var(--s2);color:var(--tx2);border:1px solid var(--bd);border-radius:.43rem;padding:.2rem .57rem;font-size:.9rem;cursor:pointer;font-variant-numeric:tabular-nums}
-.gm button:hover{border-color:var(--acc2);color:var(--tx)}
-.gm button.best{border-color:#2B9667;color:var(--tx)}
-.gm button.cur{background:var(--acc2);color:#08131c;border-color:var(--acc2)}
-.gm button .tag{color:var(--tx3);font-size:.8rem}
-.gm button.best .tag{color:var(--up)}
+.gh .xp{margin-left:auto;flex:none;background:transparent;border:0;border-radius:.35rem;padding:.05rem .4rem;color:var(--tx2);font-size:.82rem;cursor:pointer;white-space:nowrap}
+.gh .xp:hover{background:var(--s2);color:var(--tx)}
+.gh .xp::after{content:"▾";display:inline-block;margin-left:.3rem}
+.grp.open .gh .xp::after{transform:rotate(180deg)}
+/* a ticker's charts, one a row: the combined one, then each exchange's (shown once the ticker is opened up) */
+.gl{display:flex;flex-direction:column;margin:.2rem -.5rem 0}
+.gl button{display:flex;align-items:baseline;gap:.6rem;width:100%;text-align:left;background:transparent;border:0;border-radius:.4rem;padding:.24rem .5rem;color:var(--tx2);font-size:.93rem;cursor:pointer}
+.gl button:hover{background:var(--s2);color:var(--tx)}
+.gl button b{font-weight:600;color:var(--tx);white-space:nowrap}
+.gl button .wh{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gl button .tag{margin-left:auto;flex:none;font-size:.82rem;white-space:nowrap;font-variant-numeric:tabular-nums}
+.gl button .dk{display:inline-block;width:.42rem;height:.42rem;margin-left:.45rem;border-radius:50%;background:var(--up);vertical-align:.08em}
+.gl button.cmb b{color:var(--up)}
+.gl button.cur,.gl button.cur:hover{background:var(--acc2);color:#08131c}
+.gl button.cur b{color:inherit}
+.gl button.cur .dk{background:#08131c}
+.grp:not(.open) .gl button:not(.cmb){display:none}
 
 /* floating toolbar of the selected drawing */
 #dtb{position:absolute;z-index:8;display:none;align-items:center;gap:.1rem;padding:.2rem;background:var(--s2);border:1px solid var(--bd2);border-radius:.45rem;box-shadow:0 4px 18px rgba(0,0,0,.5);user-select:none}
