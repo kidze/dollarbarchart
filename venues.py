@@ -1248,16 +1248,26 @@ def instruments_path() -> Path:
     return DATA / "venues.json"
 
 
+def _instruments_cache() -> dict:
+    p = instruments_path()
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def cached_instruments() -> dict:
+    """{venue: [instrument rows]} as they are on disk, however old: no request (a venue never fetched is absent)."""
+    return {name: entry.get("rows", []) for name, entry in _instruments_cache().items()}
+
+
 def load_instruments(max_age_s: float = REFRESH_S) -> dict:
     """{venue: [instrument rows]} for the non-Bybit venues, cached in data/venues.json for a day; a venue whose
     list cannot be fetched keeps its old list (or an empty one)."""
     p = instruments_path()
-    cache = {}
-    if p.exists():
-        try:
-            cache = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            cache = {}
+    cache = _instruments_cache()
     changed = False
     for name, v in VENUES.items():
         if name == "bybit":
@@ -1291,4 +1301,26 @@ def markets_for(ticker: str, instruments: dict, aliases: dict = None) -> list:
             if cands:
                 best = min(cands, key=lambda r: v.quotes.index(r["quote"]))
                 out.append({"venue": name, "symbol": best["symbol"], "kind": kind, "quote": best["quote"], "list_ms": best.get("list_ms", 0)})
+    return out
+
+
+def by_ticker(instruments: dict, aliases: dict = None) -> dict:
+    """markets_for() of every ticker at once: {ticker: the same entries in the same order}. The search lists each
+    ticker's markets on every keystroke; markets_for reads every venue's whole list for one ticker."""
+    aliases = aliases or {}
+    out = {}
+    for name in DOWNLOAD_ORDER:
+        v = VENUES.get(name)
+        best = {"spot": {}, "perp": {}}                          # kind -> ticker -> its row with the venue's preferred quote
+        for r in instruments.get(name) or []:
+            if r["kind"] not in best or r["quote"] not in v.quotes:
+                continue
+            base = r["base"].upper()
+            for t in {base, aliases.get(base, base)}:
+                cur = best[r["kind"]].get(t)
+                if cur is None or v.quotes.index(r["quote"]) < v.quotes.index(cur["quote"]):
+                    best[r["kind"]][t] = r
+        for kind in ("spot", "perp"):
+            for t, r in best[kind].items():
+                out.setdefault(t, []).append({"venue": name, "symbol": r["symbol"], "kind": kind, "quote": r["quote"], "list_ms": r.get("list_ms", 0)})
     return out

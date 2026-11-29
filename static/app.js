@@ -10,11 +10,12 @@
 
   var PB = (document.querySelector('meta[name="dbc-build"]') || {}).content || '';   // the page build this window was served
   var P = {}, LS = false; try { P = JSON.parse(localStorage.getItem('dollarbars') || '{}'); LS = true; } catch (e) {}
-  var market = (location.hash || '').slice(1) || P.market || 'all:BTC';
-  var toCombined = LS && !P.combined, toTries = 0, settled = !toCombined;   // once: a Bybit-only chart saved by an older version opens as its combined chart
+  var fromHash = function(){ var h = (location.hash || '').slice(1); try { return decodeURIComponent(h); } catch (e) { return h; } };   // (a ticker in Chinese comes back %-encoded)
+  var market = fromHash() || P.market || 'all:BTC';
+  var toCombined = LS && !P.combined && /^(linear|spot):/.test(market), toTries = 0, settled = !toCombined;   // once: a Bybit-only chart saved by an older version opens as its combined chart
   var mode = P.mode || 'dollar', sizes = P.sizes || {}, size = sizes[market] || null, tf = P.tf || '1D', logScale = !!P.log;
   var meta = null, bars = [], forming = null, byTime = {}, loading = false, retryTimer = null, restarting = false, update = null;
-  var lastFullLoad = 0, qTimer = null, lastRows = [], seq = 0;
+  var lastFullLoad = 0, qTimer = null, lastGroups = [], seq = 0;
   var gen = null;                                                  // which build of the server's bars the chart holds (meta.gen)
   var save = function(){ sizes[market] = size; try { localStorage.setItem('dollarbars', JSON.stringify({market:market, mode:mode, sizes:sizes, tf:tf, log:logScale, combined:settled ? 1 : 0})); } catch (e) {} };
   var fmtD = function(x){ return x >= 1e9 ? '$' + (x >= 1e10 ? (x/1e9).toFixed(0) : (x/1e9).toFixed(1)) + 'B' : x >= 1e6 ? '$' + (x >= 1e7 ? (x/1e6).toFixed(0) : (x/1e6).toFixed(1)) + 'M' : x >= 1e4 ? '$' + Math.round(x/1e3) + 'K' : x >= 1e3 ? '$' + (x/1e3).toFixed(1) + 'K' : '$' + Math.round(x); };
@@ -318,13 +319,16 @@
       return v.label + ': ' + (v.status === 'syncing' && v.pct != null ? Math.round(v.pct) + '%' : v.status);
     }).join('\n');
   }
+  // Which chart of the ticker this is: "combined" (every exchange in one), or the exchange and the kind ("Binance spot").
+  function chartOf(info){ return info.kind === 'all' ? 'combined' : (info.venue || 'Bybit') + ' ' + info.kind; }
   function setTicker(info){
     if (!info) return;
     $('tName').textContent = info.ticker || market;
+    $('tSub').textContent = chartOf(info);
     $('tick').title = (info.name ? info.name + ' · ' : '') + 'search a ticker (/)';
     $('star').className = 'tb icon' + (info.watch ? ' on' : ''); $('star').textContent = info.watch ? '★' : '☆';
     $('star').title = info.watch ? 'On the watchlist (kept downloaded): click to remove' : 'Add to the watchlist (kept downloaded while the app is open)';
-    document.title = (info.ticker || market) + ' · kidze chart';   // the app's name; the server looks for it in the window title (WINDOW_TITLES)
+    document.title = (info.ticker || market) + (info.kind === 'all' ? '' : ' ' + chartOf(info)) + ' · kidze chart';   // the app's name; the server looks for it in the window title (WINDOW_TITLES)
   }
   // The info panel (i): where the data comes from, how much of it there is, and what a bar is.
   function info(){
@@ -334,7 +338,7 @@
       var vs = meta.venues ? meta.venues.filter(function(v){ return v.n > 0; }) : [], seen = {};
       vs.forEach(function(v){ var x = v.label.split(' ')[0]; if (!seen[x]) { seen[x] = 1; ex.push(x); } });
       row('Source', ex.length + ' exchanges, ' + vs.length + ' markets', vs.map(function(v){ return v.label + (v.note ? ' (' + v.note + ')' : ''); }).join('\n') + '\n\n' + (meta.source || ''));
-    } else if (mm.symbol) row('Source', 'Bybit ' + esc(mm.kind) + ' ' + esc(mm.symbol), meta.source || '');
+    } else if (mm.symbol) row('Source', esc(chartOf(mm) + ' ' + mm.symbol), meta.source || '');
     if (n) {
       var secs = bars.map(function(b){ return b.e - b.t; }).sort(function(a, b){ return a - b; });
       row('Bars', n.toLocaleString());
@@ -433,39 +437,47 @@
     .catch(function(e){ slip(e); if (!loading && Date.now() - lastFullLoad > 30000) load(false); });   // the page's own slip: drawn again from the whole set
   }
 
-  // ---------------------------------------------------------------- ticker picker: type, see spot/perp markets grouped by ticker; Enter = deepest
-  function openPicker(){ $('picker').className = 'overlay show'; $('q').value = ''; lastRows = []; $('res').innerHTML = ''; $('q').focus(); runSearch(''); }
+  // ---------------------------------------------------------------- ticker picker: type, see every chart of the tickers that match; Enter = the combined one
+  // A ticker's charts, one per row: the combined chart first (every exchange in one), then its market on each exchange,
+  // spot and perp. The best match shows them all; the tickers after it show their combined chart, and the rest on a click.
+  function openPicker(){ $('picker').className = 'overlay show'; $('q').value = ''; lastGroups = []; $('res').innerHTML = ''; $('q').focus(); runSearch(''); }
   function closePicker(){ $('picker').className = 'overlay'; }
   function pickerOpen(){ return $('picker').classList.contains('show'); }
+  function chartRow(key, t, cls, name, where, tags, title){
+    return '<button data-key="' + esc(key) + '" data-t="' + t + '" class="' + cls + (key === market ? ' cur' : '') + '" title="' + esc(title) + '"><b>' + name + '</b><span class="wh">' + where + '</span>' +
+      '<span class="tag">' + tags + '</span></button>';
+  }
   function runSearch(v){
     fetch('/search?q=' + encodeURIComponent(v)).then(function(r){ return r.json(); }).then(function(j){
       if ($('q').value.trim() !== v.trim()) return;
-      lastRows = j.rows || [];
+      lastGroups = j.groups || [];
       if (j.status !== 'ok') { $('res').innerHTML = '<div class="hint">' + esc(j.status) + '</div>'; return; }
-      if (!lastRows.length) { $('res').innerHTML = '<div class="hint">' + (v ? 'nothing on Bybit matches "' + esc(v) + '" — try the coin name or symbol' : 'your watchlist is empty: open a ticker and press ☆') + '</div>'; return; }
-      var groups = [], byT = {};
-      lastRows.forEach(function(r){ if (!byT[r.ticker]) { byT[r.ticker] = {ticker:r.ticker, name:r.name, stock:r.stock, rows:[]}; groups.push(byT[r.ticker]); } byT[r.ticker].rows.push(r); });
-      var html = groups.slice(0, 40).map(function(g){
-        var all = 'all:' + g.ticker;
-        return '<div class="grp"><div class="gh"><b>' + esc(g.ticker) + '</b><span>' + esc(g.name || '') + (g.stock ? ' · stock' : '') + '</span></div><div class="gm">' +
-          '<button data-key="' + esc(all) + '" class="' + (all === market ? 'cur' : 'best') + '" title="Every exchange that lists it, dollars summed (the first open downloads them)">All exchanges</button>' +
-          g.rows.map(function(r){
-            var tag = (r.first ? fmtMon(r.first) : r.first === 0 ? 'no candles' : '') + (r.status === 'backfilling' ? ' · downloading' : '');
-            return '<button data-key="' + esc(r.key) + '" class="' + (r.key === market ? 'cur' : '') + '" title="Bybit only' + (r.first ? ', since ' + fmtMon(r.first) : '') + (r.have ? ', on disk' : '') + '">Bybit ' + r.kind + ' ' + esc(r.symbol) +
-              (tag ? ' <span class="tag">' + tag + '</span>' : '') + '</button>';
+      if (!lastGroups.length) { $('res').innerHTML = '<div class="hint">' + (v ? 'nothing matches "' + esc(v) + '" — try the coin name or symbol' : 'your watchlist is empty: open a ticker and press ☆') + '</div>'; return; }
+      var state = function(x){ return (x.status === 'backfilling' ? 'downloading' : '') + (x.have ? '<i class="dk"></i>' : ''); };
+      var kept = function(x){ return x.have ? 'on disk' : 'downloaded when opened'; };
+      $('res').innerHTML = lastGroups.map(function(g, gi){
+        var t = esc(g.ticker), c = g.combined, n = g.markets.length;
+        var open = (v && gi === 0) || g.markets.some(function(x){ return x.key === market; });
+        var made = c.venues ? c.kinds.map(function(k){ return k === 'perp' ? 'perps' : k; }).join(' + ') + ' · ' + c.venues + (c.venues === 1 ? ' exchange' : ' exchanges') + ' in one chart' : 'every exchange that lists it';
+        return '<div class="grp' + (open ? ' open' : '') + '"><div class="gh"><b>' + t + '</b><span>' + esc(g.name || '') + (g.stock ? ' · stock' : '') + '</span>' +
+          (n ? '<button class="xp" title="Its market on each exchange, each with its own chart">' + n + (n === 1 ? ' market' : ' markets') + '</button>' : '') + '</div><div class="gl">' +
+          chartRow(c.key, t, 'cmb', t + ' combined', esc(made), state(c), 'Every exchange that lists ' + g.ticker + ' in one chart: dollars and volume summed, each price the dollar-weighted median; ' + kept(c)) +
+          g.markets.map(function(x){
+            return chartRow(x.key, t, '', t + ' ' + esc(x.kind), esc(x.venue), esc(x.symbol) + (x.first ? ' · ' + fmtMon(x.first) : '') + (state(x) ? ' ' + state(x) : ''),
+              x.venue + ' ' + x.symbol + ' ' + x.kind + ' by itself' + (x.first ? ', since ' + fmtMon(x.first) : '') + '; ' + kept(x));
           }).join('') + '</div></div>';
       }).join('');
-      $('res').innerHTML = html;
-      Array.prototype.forEach.call($('res').querySelectorAll('button[data-key]'), function(b){ b.onclick = function(){ go(this.getAttribute('data-key')); }; });
+      Array.prototype.forEach.call($('res').querySelectorAll('button[data-key]'), function(b){ b.onclick = function(){ go(this.getAttribute('data-key'), this.getAttribute('data-t')); }; });
+      Array.prototype.forEach.call($('res').querySelectorAll('button.xp'), function(b){ b.onclick = function(){ this.parentNode.parentNode.classList.toggle('open'); }; });
     }).catch(function(){ $('res').innerHTML = '<div class="hint">server not answering</div>'; });
   }
-  function go(k){
+  function go(k, ticker){
     closePicker();
     if (k === market) return;
     market = k; size = sizes[market] || null; bars = []; forming = null; meta = null; seq++;
     history.replaceState(null, '', '#' + market);
     hoverT = null; ind.clear(); scripts.clear(); series.setData([]); $('lgBar').innerHTML = '';
-    $('tName').textContent = k.split(':')[1] || k;
+    $('tName').textContent = ticker || (k.indexOf('all:') === 0 ? k.slice(4) : '…'); $('tSub').textContent = '';   // (the server's answer names it)
     draw.setMarket(market);
     save(); load(true);
   }
@@ -537,12 +549,12 @@
       if (e.key === 'Escape' && pickerOpen()) { closePicker(); e.stopImmediatePropagation(); }
       else if (e.key === '/' && !pickerOpen() && !UI.busy(e)) { e.preventDefault(); openPicker(); }
     }, true);
-    $('q').oninput = function(){ clearTimeout(qTimer); lastRows = []; var v = this.value; qTimer = setTimeout(function(){ runSearch(v); }, 150); };
+    $('q').oninput = function(){ clearTimeout(qTimer); lastGroups = []; var v = this.value; qTimer = setTimeout(function(){ runSearch(v); }, 150); };
     $('q').onkeydown = function(e){
       if (e.key !== 'Enter') return;
       e.preventDefault();
       var v = this.value.trim();
-      if (!v && lastRows.length) { go('all:' + lastRows[0].ticker); return; }
+      if (!v && lastGroups.length) { go(lastGroups[0].combined.key, lastGroups[0].ticker); return; }
       if (!v) return;
       $('res').innerHTML = '<div class="hint">looking it up…</div>';
       fetch('/pick?t=' + encodeURIComponent(v)).then(function(r){ return r.json(); }).then(function(j){
@@ -556,7 +568,7 @@
         meta.market.watch = j.watchlist.indexOf(t) >= 0; setTicker(meta.market);
       });
     };
-    addEventListener('hashchange', function(){ var k = location.hash.slice(1); if (k && k !== market) go(k); });
+    addEventListener('hashchange', function(){ var k = fromHash(); if (k && k !== market) go(k); });
     $('bannerBtn').onclick = runUpdate;
     $('bDollar').onclick = function(){ switchTo('dollar'); };
     $('bTime').onclick = function(){ switchTo('time'); };

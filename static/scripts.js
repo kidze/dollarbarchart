@@ -234,7 +234,8 @@
     // the typical bar takes less than a day.
     function symOf(){
       var info = app.marketInfo() || {}, key = app.market(), kind = key.split(':')[0], p = app.mode() === 'time' ? PERIOD[app.tf()] : null;
-      var ticker = info.ticker || key.split(':')[1] || key, prefix = kind === 'all' ? 'COMBINED' : 'BYBIT';
+      // the prefix is where it trades: COMBINED (every exchange in one), BYBIT (its keys start with the kind), else the exchange the key names
+      var ticker = info.ticker || key.split(':')[1] || key, prefix = kind === 'all' ? 'COMBINED' : kind === 'linear' || kind === 'spot' ? 'BYBIT' : kind.toUpperCase();
       var pf = series.options().priceFormat || {}, intraday = false;
       if (!p && D.n) {
         var d = [], i0 = Math.max(0, D.n - 201);

@@ -1,5 +1,7 @@
 """Combined-market tests on fake venues (no network). Run with `python tests/test_venues.py` or `pytest`."""
+import atexit
 import pathlib
+import shutil
 import sys
 import tempfile
 import types
@@ -35,8 +37,13 @@ def rows_of(df):
     return df[V.COLS].to_numpy().tolist()
 
 
+SCRATCH = []                                                         # every test's data folder, removed when the run ends
+atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in SCRATCH])
+
+
 def scratch():
     d = pathlib.Path(tempfile.mkdtemp(prefix="dbc-venues-"))
+    SCRATCH.append(d)
     V.DATA = d
     return d
 
