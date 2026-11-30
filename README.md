@@ -105,7 +105,9 @@ amount of market activity. TradingView does not draw them, so this does.
   least) are tall together, so it is the same candle at every zoom. Closes where the price stayed for two
   bars or more, and the price now, are always in view. With no abnormal candle on screen the fit is the
   chart's own: every high and low, 10% free above and below.
-* **Chart settings** (gear in the top bar): candle body, borders and wick on/off with up and down colors; a
+* **Chart settings** (gear in the top bar): candle body, borders and wick on/off with up and down colors; the
+  price line (on/off; the newest candle's color, or its border's or wick's where the body would not show on the
+  background, or a fixed color; its style and width; its label on the price scale takes the same color); a
   solid or gradient background; the vertical and horizontal grid lines, each on or off with its color and style
   (solid, dashed, dotted); the scales' text (the prices and dates: color, size and font) and their border lines.
   Every color has an opacity, in a TradingView-style color picker (its palette, your own custom colors, an
@@ -175,7 +177,7 @@ Time bars are the usual candles with weeks starting Monday 00:00 UTC and months 
 | `static/indicators.js` | the indicators (two Bitcoin power laws), their menu and legend row |
 | `static/pine.js` | the Pine Script engine: reads a script and runs it bar by bar, in a worker, the forming bar again on each change |
 | `static/scripts.js` | the indicators loaded from a file: loading and checking, their menu entries, legend rows and settings, and drawing what they output |
-| `static/settings.js` | the chart settings dialog (candles, background, grid lines, the scales' text and lines, Dark / Light presets) |
+| `static/settings.js` | the chart settings dialog (candles, the price line, background, grid lines, the scales' text and lines, Dark / Light presets) |
 | `static/window.js` | the app window's size and place, remembered between launches |
 | `static/ui.js`, `static/app.css` | color picker, menus, dialogs; the page's styles |
 | `lightweight-charts.js` | TradingView Lightweight Charts v5.2.1, vendored (Apache-2.0, logo must stay) |

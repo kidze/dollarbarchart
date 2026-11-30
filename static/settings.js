@@ -1,9 +1,10 @@
-/* Chart settings, like TradingView's: Symbol tab (candle body / borders / wick, each on/off with up and down colors) and
-   Canvas tab (background, solid or gradient; the vertical and horizontal grid lines; the scales' text: color, size and
-   font, and their border lines). Every color has an opacity. Presets set all of it at once (Dark is the default, Light
-   for a white chart). Changes preview live; Ok keeps them (saved in data/settings.json through the server), Cancel puts
-   the chart back. The legend at the top left follows the chart: its text is the scales' text color and font, its halo
-   the background color. Exposes window.DBCSettings(app). */
+/* Chart settings, like TradingView's: Symbol tab (candle body / borders / wick, each on/off with up and down colors; the
+   price line: on/off, the newest candle's color or a fixed one, style and width) and Canvas tab (background, solid or
+   gradient; the vertical and horizontal grid lines; the scales' text: color, size and font, and their border lines).
+   Every color has an opacity. Presets set all of it at once (Dark is the default, Light for a white chart). Changes
+   preview live; Ok keeps them (saved in data/settings.json through the server), Cancel puts the chart back. The legend
+   at the top left follows the chart: its text is the scales' text color and font, its halo the background color.
+   Exposes window.DBCSettings(app). */
 (function(){
   'use strict';
   var UP = 'rgba(46,189,133,1)', DN = 'rgba(242,54,69,1)', BG = 'rgba(11,12,14,1)';
@@ -18,6 +19,10 @@
   };
   var STYLES = [[0, 'Solid'], [2, 'Dashed'], [1, 'Dotted']];     // the chart library's LineStyle numbers
   var SIZES = [11, 12, 13, 14, 15, 16, 17, 18, 20];                // px; 0 = follow the page's UI size
+  var WIDTHS = [1, 2, 3, 4];                                       // the price line's, px
+  var SHOWS = 1.5;                                                 // a color shows on the background from this contrast ratio on
+  // the price line: auto = the newest candle's color (as it shows on the background), else `color`; style and width as above
+  var PLINE = {show:true, auto:true, color:'rgba(41,98,255,1)', style:2, width:1};
   var PRESETS = {
     dark: {
       body:   {show:true,  up:UP, down:DN},
@@ -26,7 +31,8 @@
       bg:     {type:'solid', color:BG, top:'rgba(19,23,34,1)', bottom:BG},
       gridV:  {show:true, color:'rgba(22,24,29,1)', style:0},
       gridH:  {show:true, color:'rgba(22,24,29,1)', style:0},
-      scales: {text:'rgba(168,173,184,1)', lines:'rgba(35,38,45,1)', size:0, font:'system'}
+      scales: {text:'rgba(168,173,184,1)', lines:'rgba(35,38,45,1)', size:0, font:'system'},
+      pline:  PLINE
     },
     light: {
       body:   {show:true,  up:'rgba(8,153,129,1)', down:'rgba(242,54,69,1)'},
@@ -35,7 +41,8 @@
       bg:     {type:'solid', color:'rgba(255,255,255,1)', top:'rgba(255,255,255,1)', bottom:'rgba(240,243,250,1)'},
       gridV:  {show:true, color:'rgba(233,236,242,1)', style:0},
       gridH:  {show:true, color:'rgba(233,236,242,1)', style:0},
-      scales: {text:'rgba(19,23,34,1)', lines:'rgba(214,218,226,1)', size:0, font:'system'}
+      scales: {text:'rgba(19,23,34,1)', lines:'rgba(214,218,226,1)', size:0, font:'system'},
+      pline:  PLINE
     }
   };
   var DEFAULTS = PRESETS.dark;
@@ -48,6 +55,7 @@
     if (f === 'font') return FONTS.hasOwnProperty(v);
     if (f === 'style') return STYLES.some(function(s){ return s[0] === v; });
     if (f === 'size') return v === 0 || (v >= 8 && v <= 32);
+    if (f === 'width') return WIDTHS.indexOf(v) >= 0;
     return typeof v !== 'string' || !!UI.parse(v);               // (a color)
   }
   function merge(def, got){                                     // saved values over defaults, ignoring anything malformed
@@ -65,20 +73,39 @@
     return out;
   }
   function solid(s){ var c = UI.parse(s); return c ? 'rgb(' + c.r + ',' + c.g + ',' + c.b + ')' : s; }
+  function lum(c){                                                // relative luminance (WCAG)
+    var f = function(v){ v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+  }
+  function over(c, bg){ return {r: c.r * c.a + bg.r * (1 - c.a), g: c.g * c.a + bg.g * (1 - c.a), b: c.b * c.a + bg.b * (1 - c.a), a: 1}; }
+  function contrast(a, b){ var x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+  function backdrop(bg){                                          // the background a line sits on (a gradient's middle)
+    var t = UI.parse(bg.type === 'gradient' ? bg.top : bg.color) || {r:0,g:0,b:0,a:1}, b = UI.parse(bg.bottom) || t;
+    return bg.type === 'gradient' ? {r: (t.r + b.r) / 2, g: (t.g + b.g) / 2, b: (t.b + b.b) / 2, a: 1} : t;
+  }
+  // The newest candle's color for the price line: its body's, or, when that would not show on the background (a white body
+  // on a white chart, a hidden or see-through body), its border's, its wick's, else the scales' text color. Solid.
+  function inkOf(l, up){
+    var k = up ? 'up' : 'down', bg = backdrop(l.bg);
+    var tries = [l.body.show && l.body[k], l.border.show && l.border[k], l.wick.show && l.wick[k]];
+    for (var i = 0; i < tries.length; i++) {
+      var c = tries[i] && UI.parse(tries[i]);
+      if (c && contrast(over(c, bg), bg) >= SHOWS) return solid(tries[i]);
+    }
+    return solid(l.scales.text);
+  }
 
   window.DBCSettings = function(app){
     var look = merge(DEFAULTS, app.store.get('appearance')), shown = look, lineNow = null;
     function autoPx(){ return Math.round((parseFloat(getComputedStyle(document.documentElement).fontSize) || 14) * 12 / 14); }   // as the page's UI size
 
-    // The chart draws the last-price line and its axis label in the newest candle's body color. With the body hidden (or
-    // nearly see-through) they would vanish, so then they get that color solid. Called again whenever the newest bar changes.
+    // The price line and its label on the price axis (one color for both): the newest candle's color as it shows on the
+    // background (inkOf), or the fixed one. Called again whenever the newest bar changes.
     function priceLine(){
-      var b = app.lastBar(), want = '';
-      if (b) {
-        var c = UI.parse(b.c >= b.o ? shown.body.up : shown.body.down);
-        if (c && (!shown.body.show || c.a < 0.2)) want = 'rgb(' + c.r + ',' + c.g + ',' + c.b + ')';
-      }
-      if (want !== lineNow) { lineNow = want; app.series.applyOptions({priceLineColor: want}); }
+      var p = shown.pline, b = app.lastBar();
+      var o = {priceLineVisible: p.show, priceLineColor: !p.auto ? p.color : b ? inkOf(shown, b.c >= b.o) : '', priceLineStyle: p.style, priceLineWidth: p.width};
+      var key = JSON.stringify(o);
+      if (key !== lineNow) { lineNow = key; app.series.applyOptions(o); }
     }
     function apply(l){
       shown = l;
@@ -103,8 +130,8 @@
       w.style.setProperty('--cbg', solid(topColor(l.bg)));
       w.style.setProperty('--ctx', solid(l.scales.text));
       w.style.setProperty('--cfont', font);
-      w.style.setProperty('--cup', solid(l.body.up));
-      w.style.setProperty('--cdn', solid(l.body.down));
+      w.style.setProperty('--cup', inkOf(l, true));              // the legend's prices: in the candles' colors, as they show
+      w.style.setProperty('--cdn', inkOf(l, false));             // on the background (a white body on a white chart: its border's)
       priceLine();
     }
     apply(look);
@@ -152,11 +179,33 @@
         row.appendChild(nm); row.appendChild(ctl); body.appendChild(row);
         swatches.push(function(){ cb.checked = draft[part].show; sw.set(draft[part].color); st.set(draft[part].style); enable(); });
       }
+      function priceRow(body){                                   // the price line: on or off, whose color, its style and width
+        var p = function(){ return draft.pline; };
+        var row = UI.el('div', 'row');
+        var nm = UI.el('label', 'name'), cb = UI.el('input'); cb.type = 'checkbox'; cb.checked = p().show;
+        nm.appendChild(cb); nm.appendChild(document.createTextNode('Price line'));
+        nm.title = 'The line at the current price, and its label on the price scale';
+        var ctl = UI.el('div', 'ctl');
+        var mode = select([['bar', 'Candle color'], ['fixed', 'Fixed color']], p().auto ? 'bar' : 'fixed', function(v){ p().auto = v === 'bar'; enable(); preview(); });
+        var sw = UI.swatch(p().color, function(v){ p().color = v; preview(); }, colors);
+        var st = select(STYLES, p().style, function(v){ p().style = v; preview(); });
+        var wd = select(WIDTHS.map(function(w){ return [w, w + ' px']; }), p().width, function(v){ p().width = v; preview(); });
+        mode.title = 'Candle color: the newest candle\'s (its border\'s or wick\'s where the body would not show on the background); or one fixed color';
+        sw.title = 'Price line: color'; st.title = 'Price line: style'; wd.title = 'Price line: width';
+        function enable(){ mode.disabled = sw.disabled = st.disabled = wd.disabled = !cb.checked; sw.style.display = p().auto ? 'none' : ''; }
+        cb.onchange = function(){ p().show = cb.checked; enable(); preview(); };
+        enable();
+        [mode, sw, st, wd].forEach(function(x){ ctl.appendChild(x); });
+        row.appendChild(nm); row.appendChild(ctl); body.appendChild(row);
+        swatches.push(function(){ cb.checked = p().show; mode.set(p().auto ? 'bar' : 'fixed'); sw.set(p().color); st.set(p().style); wd.set(p().width); enable(); });
+      }
       var tabs = [
         {name:'Symbol', render: function(body){
           swatches = [];
           body.appendChild(UI.el('div', 'sect', 'Candles'));
           candleRow(body, 'Body', 'body'); candleRow(body, 'Borders', 'border'); candleRow(body, 'Wick', 'wick');
+          body.appendChild(UI.el('div', 'sect next', 'Lines'));
+          priceRow(body);
         }},
         {name:'Canvas', render: function(body){
           swatches = [];

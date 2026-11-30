@@ -130,6 +130,58 @@
     eq(store.get('appearance'), S.PRESETS.dark, 'saved');
   });
 
+  function newest(up){ var b = bars[bars.length - 1]; b.o = up ? 100 : 101; b.c = up ? 101 : 100; }
+  function lineOf(){ var o = series.options(); return [o.priceLineVisible, o.priceLineColor, o.priceLineStyle, o.priceLineWidth]; }
+
+  test('the price line shows on any background: a white body on a white chart takes the border\'s color', function(){
+    var S = make({body: {show: true, up: 'rgba(255,255,255,1)', down: 'rgba(46,46,46,1)'}, border: {show: true, up: 'rgba(0,0,0,1)', down: 'rgba(0,0,0,1)'},
+                  wick: {show: true, up: 'rgba(0,0,0,1)', down: 'rgba(0,0,0,1)'}, bg: {type: 'solid', color: 'rgba(255,255,255,1)', top: 'rgba(19,23,34,1)', bottom: 'rgba(11,12,14,1)'}});
+    eq(S.look().pline, S.PRESETS.dark.pline, 'saved before the price line could be set: the default');
+    newest(true); S.priceLine();
+    eq(lineOf(), [true, 'rgb(0,0,0)', 2, 1], 'up: the white body would not show, its black border does');
+    newest(false); S.priceLine();
+    eq(lineOf()[1], 'rgb(46,46,46)', 'down: its dark body shows');
+    lgBar.className = 'up'; lgBar.innerHTML = '<span>1</span>';
+    eq(css(lgBar.firstChild, 'color'), 'rgb(0, 0, 0)', 'the legend\'s prices of a rising bar: the border\'s color too, not white on white');
+    lgBar.className = 'dn';
+    eq(css(lgBar.firstChild, 'color'), 'rgb(46, 46, 46)', 'of a falling bar: the body\'s');
+    lgBar.className = ''; lgBar.innerHTML = '';
+    var D = make(null);
+    newest(true); D.priceLine();
+    eq(lineOf()[1], 'rgb(46,189,133)', 'the dark chart: the body\'s color, as before');
+    var H = make({body: {show: false, up: 'rgba(46,189,133,1)', down: 'rgba(242,54,69,1)'}, border: {show: false, up: 'rgba(0,0,0,1)', down: 'rgba(0,0,0,1)'},
+                  wick: {show: true, up: 'rgba(11,12,14,0.5)', down: 'rgba(11,12,14,1)'}});
+    newest(true); H.priceLine();
+    eq(lineOf()[1], 'rgb(168,173,184)', 'body and border hidden, the wick the background\'s color: the scales\' text');
+    var T = make({body: {show: true, up: 'rgba(46,189,133,0.1)', down: 'rgba(242,54,69,1)'}, border: {show: true, up: 'rgba(255,152,0,1)', down: 'rgba(0,0,0,1)'}});
+    newest(true); T.priceLine();
+    eq(lineOf()[1], 'rgb(255,152,0)', 'an almost see-through body: the border');
+  });
+
+  test('the price line: off, a fixed color, its style and width', function(){
+    var S = make(null);
+    newest(true); S.open();
+    var r = row('Price line'), cb = r.querySelector('input[type=checkbox]'), sel = r.querySelectorAll('select'), sw = r.querySelector('.swatch');
+    var mode = sel[0], style = sel[1], width = sel[2];
+    assert(sw.style.display === 'none', 'the candles\' color: no swatch');
+    mode.value = 'fixed'; mode.onchange();
+    assert(sw.style.display === '', 'a fixed color: its swatch');
+    eq(lineOf()[1], S.PRESETS.dark.pline.color, 'previewed: the fixed color');
+    style.value = '0'; style.onchange(); width.value = '3'; width.onchange();
+    eq(lineOf(), [true, S.PRESETS.dark.pline.color, 0, 3], 'previewed: style and width');
+    cb.checked = false; cb.onchange();
+    assert(mode.disabled && style.disabled && width.disabled && sw.disabled, 'off: the rest rests');
+    eq(lineOf()[0], false, 'previewed: no line');
+    dialog().querySelector('.ok').click();
+    eq(store.get('appearance').pline, {show: false, auto: false, color: S.PRESETS.dark.pline.color, style: 0, width: 3}, 'saved');
+    var again = make(store.get('appearance'));
+    eq(lineOf(), [false, S.PRESETS.dark.pline.color, 0, 3], 'loaded again');
+    again.open(); preset('Dark'); dialog().querySelector('.ok').click();
+    eq(lineOf(), [true, 'rgb(46,189,133)', 2, 1], 'the preset puts the default back');
+    var bad = make({pline: {show: 1, auto: 'no', color: 'zz', style: 7, width: 9}});
+    eq(bad.look().pline, S.PRESETS.dark.pline, 'saved values that do not fit are left out');
+  });
+
   test('both presets: the scales\' text reads on the background, the grid stays quiet', function(){
     var P = DBCSettings(app).PRESETS;
     ['dark', 'light'].forEach(function(k){
