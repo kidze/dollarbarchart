@@ -307,7 +307,7 @@
     function paintMark(ctx, hr, vr){                             // where the magnet caught: a ring on that open, high, low or close
       var q = mark && !ui.hide ? toPx(mark) : null; if (!q) return;
       ctx.beginPath(); ctx.arc(q.x * hr, q.y * vr, 4 * hr, 0, 2*Math.PI);
-      ctx.lineWidth = Math.max(1, Math.round(1.5 * hr)); ctx.strokeStyle = '#e6e8ec'; ctx.stroke();
+      ctx.lineWidth = Math.max(1, Math.round(1.5 * hr)); ctx.strokeStyle = app.settings ? app.settings.look().scales.text : '#e6e8ec'; ctx.stroke();   // (the scales' text color: it shows on the chart's background)
     }
     function paintLines(ctx, hr, vr, list){                      // device pixels: crisp at any screen scale
       list.forEach(function(q){

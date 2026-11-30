@@ -105,9 +105,13 @@ amount of market activity. TradingView does not draw them, so this does.
   least) are tall together, so it is the same candle at every zoom. Closes where the price stayed for two
   bars or more, and the price now, are always in view. With no abnormal candle on screen the fit is the
   chart's own: every high and low, 10% free above and below.
-* **Chart settings** (gear in the top bar): candle body, borders and wick on/off with up and down colors, and
-  a solid or gradient background, all with opacity, in a TradingView-style color picker (its palette, your
-  own custom colors, an opacity slider). Changes preview live; Cancel puts the chart back.
+* **Chart settings** (gear in the top bar): candle body, borders and wick on/off with up and down colors; a
+  solid or gradient background; the vertical and horizontal grid lines, each on or off with its color and style
+  (solid, dashed, dotted); the scales' text (the prices and dates: color, size and font) and their border lines.
+  Every color has an opacity, in a TradingView-style color picker (its palette, your own custom colors, an
+  opacity slider). **Presets** set all of it at once: Dark (the default) or Light (a white chart). The legend at
+  the top left follows the chart: the scales' text color and font, a halo in the background color. Changes
+  preview live; Cancel puts the chart back.
 * **Nothing runs while the window is closed.** Downloads happen only while the app is open; two minutes
   after the window is closed the server writes what it has to disk and exits. The next launch resumes. A
   window left open but hidden, minimized or asleep (Edge slows or stops its requests) keeps the server: it
@@ -171,11 +175,11 @@ Time bars are the usual candles with weeks starting Monday 00:00 UTC and months 
 | `static/indicators.js` | the indicators (two Bitcoin power laws), their menu and legend row |
 | `static/pine.js` | the Pine Script engine: reads a script and runs it bar by bar, in a worker, the forming bar again on each change |
 | `static/scripts.js` | the indicators loaded from a file: loading and checking, their menu entries, legend rows and settings, and drawing what they output |
-| `static/settings.js` | the chart settings dialog (candles, background) |
+| `static/settings.js` | the chart settings dialog (candles, background, grid lines, the scales' text and lines, Dark / Light presets) |
 | `static/window.js` | the app window's size and place, remembered between launches |
 | `static/ui.js`, `static/app.css` | color picker, menus, dialogs; the page's styles |
 | `lightweight-charts.js` | TradingView Lightweight Charts v5.2.1, vendored (Apache-2.0, logo must stay) |
-| `tests/` | bar-cutting, search, crash-safety, saved-drawings and exchange/merge tests: `python tests/test_bars.py`, `python tests/test_markets.py`, `python tests/test_storage.py`, `python tests/test_userdata.py`, `python tests/test_venues.py`, `python tests/test_combined_server.py`, `python tests/test_exchange_charts.py` (one exchange's chart, the search list, the clean-up); the Pine engine and the loaded indicators in a headless Edge or Chrome: `python tests/test_pine.py`, `python tests/test_scripts.py` (or `pytest`) |
+| `tests/` | bar-cutting, search, crash-safety, saved-drawings and exchange/merge tests: `python tests/test_bars.py`, `python tests/test_markets.py`, `python tests/test_storage.py`, `python tests/test_userdata.py`, `python tests/test_venues.py`, `python tests/test_combined_server.py`, `python tests/test_exchange_charts.py` (one exchange's chart, the search list, the clean-up); the Pine engine and the loaded indicators in a headless Edge or Chrome: `python tests/test_pine.py`, `python tests/test_scripts.py`, and the chart settings: `python tests/test_settings.py` (or `pytest`) |
 
 Market keys are `all:TICKER` (the combined chart), `<exchange>:<symbol>` for one exchange's market, the
 symbol spelled as that exchange spells it (`binance:spot:BTCUSDT`, `okx:BTC-USDT-SWAP`, `coinbase:BTC-USD`),
