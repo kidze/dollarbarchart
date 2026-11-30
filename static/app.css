@@ -61,15 +61,19 @@ main{flex:1;min-height:0;display:flex}
 #tHide.on .slash{display:inline}
 
 /* chart area */
-#wrap{position:relative;flex:1;min-width:0}
+/* What sits on the chart follows the chart's own colors (Settings, set by settings.js): --cbg its background (the top of a
+   gradient), --ctx the scales' text, --cfont their font, --cup / --cdn the candles. A light chart gets dark text and a light
+   halo, a dark one the other way round. */
+#wrap{position:relative;flex:1;min-width:0;--cbg:#0b0c0e;--ctx:#a8adb8;--cfont:-apple-system,"Segoe UI",Inter,Roboto,sans-serif;--cup:var(--up);--cdn:var(--dn);
+      --cmut:color-mix(in srgb,var(--ctx) 55%,var(--cbg));--chov:color-mix(in srgb,var(--ctx) 14%,transparent)}
 #chart{position:absolute;inset:0;overflow:hidden}
-#legend{position:absolute;z-index:5;left:.8rem;top:.55rem;font-size:.9rem;line-height:1.7;color:var(--tx2);pointer-events:none;white-space:nowrap;
-        font-variant-numeric:tabular-nums;text-shadow:0 0 .25rem var(--bg),0 0 .15rem var(--bg)}       /* a halo, not a box: readable over candles */
+#legend{position:absolute;z-index:5;left:.8rem;top:.55rem;font-size:.9rem;line-height:1.7;color:var(--ctx);font-family:var(--cfont);pointer-events:none;white-space:nowrap;
+        font-variant-numeric:tabular-nums;text-shadow:0 0 .25rem var(--cbg),0 0 .15rem var(--cbg)}     /* a halo, not a box: readable over candles */
 #lgBar span{margin-right:.7rem}
-#lgBar em{font-style:normal;color:var(--tx2);margin-right:.25rem}
-#lgBar.up span{color:var(--up)}
-#lgBar.dn span{color:var(--dn)}
-#lgBar span.t{color:var(--tx2)}
+#lgBar em{font-style:normal;color:var(--ctx);margin-right:.25rem}
+#lgBar.up span{color:var(--cup)}
+#lgBar.dn span{color:var(--cdn)}
+#lgBar span.t{color:var(--ctx)}
 #lgInd{display:flex;flex-wrap:wrap;column-gap:1.1rem}            /* one entry per indicator switched on, side by side; a narrow window wraps them */
 #lgInd:empty{display:none}
 #lgInd i{display:inline-block;width:.9rem;height:2px;border-radius:1px;vertical-align:middle;margin-right:.5rem}   /* the indicator's line, in its color */
@@ -78,29 +82,29 @@ main{flex:1;min-height:0;display:flex}
 #lgScr{display:flex;flex-direction:column;align-items:flex-start}
 #lgScr:empty{display:none}
 #lgScr .sr{pointer-events:auto;display:flex;align-items:center;gap:.45rem;margin-left:-.35rem;padding:0 .35rem;border-radius:.35rem;cursor:default}
-#lgScr .sr:hover{background:rgba(26,28,32,.88)}
-#lgScr .sn{color:var(--tx)}
-#lgScr .sr.off .sn{color:var(--tx3)}
+#lgScr .sr:hover{background:color-mix(in srgb,color-mix(in srgb,var(--cbg) 90%,var(--ctx)) 92%,transparent)}
+#lgScr .sn{color:var(--ctx)}
+#lgScr .sr.off .sn{color:var(--cmut)}
 #lgScr .sv b{font-weight:600;margin-right:.55rem}
 #lgScr .sv b:last-child{margin-right:0}
-#lgScr .sv b.na{color:var(--tx3);font-weight:400}
+#lgScr .sv b.na{color:var(--cmut);font-weight:400}
 #lgScr .er{color:var(--dn);cursor:help}
 #lgScr .wn{color:var(--warn);font-weight:700;cursor:help}
 #lgScr .sb{display:none;gap:.1rem}
 #lgScr .sr:hover .sb{display:flex}
-#lgScr .sb button{width:1.45rem;height:1.45rem;padding:.15rem;border:0;border-radius:.3rem;background:transparent;color:var(--tx2);cursor:pointer;display:flex;align-items:center;justify-content:center}
-#lgScr .sb button:hover{background:var(--s3);color:var(--tx)}
+#lgScr .sb button{width:1.45rem;height:1.45rem;padding:.15rem;border:0;border-radius:.3rem;background:transparent;color:var(--ctx);cursor:pointer;display:flex;align-items:center;justify-content:center}
+#lgScr .sb button:hover{background:var(--chov)}
 #lgScr .sb svg{width:100%;height:100%}
 #wrap.drop::after{content:'';position:absolute;inset:.3rem;z-index:15;border:2px dashed var(--acc2);border-radius:.6rem;pointer-events:none}   /* a file dragged over the chart */
 #axis{position:absolute;z-index:6;right:.43rem;bottom:.36rem;display:flex;gap:.2rem}
-#axis button{width:1.45rem;height:1.3rem;padding:0;border:1px solid var(--bd);border-radius:.3rem;background:var(--s1);color:var(--tx3);
+#axis button{width:1.45rem;height:1.3rem;padding:0;border:1px solid color-mix(in srgb,var(--ctx) 25%,var(--cbg));border-radius:.3rem;background:var(--cbg);color:var(--cmut);
              font:700 .8rem/1 -apple-system,"Segoe UI",Inter,Roboto,sans-serif;cursor:pointer}
 #axis button.on{color:var(--acc2);border-color:var(--acc2)}
 #banner{position:absolute;z-index:9;left:50%;top:.86rem;transform:translateX(-50%);display:none;align-items:center;gap:.86rem;
         background:var(--s2);border:1px solid var(--acc2);border-radius:.7rem;padding:.57rem .7rem .57rem 1rem;font-size:.93rem;box-shadow:0 6px 24px rgba(0,0,0,.5)}
 #banner.show{display:flex}
 #banner button{background:var(--acc2);color:#08131c;border:0;border-radius:.5rem;padding:.43rem .86rem;font-weight:700;cursor:pointer}
-#empty{position:absolute;z-index:4;inset:0;display:none;align-items:center;justify-content:center;color:var(--tx3);font-size:1rem;text-align:center;padding:1.4rem;pointer-events:none}
+#empty{position:absolute;z-index:4;inset:0;display:none;align-items:center;justify-content:center;color:var(--cmut);font-size:1rem;text-align:center;padding:1.4rem;pointer-events:none}
 #empty.show{display:flex}
 #boot{display:none}
 
@@ -186,7 +190,7 @@ main{flex:1;min-height:0;display:flex}
 .dlg .body{padding:1rem 1.2rem;overflow:auto;min-height:12rem}
 .dlg .sect{color:var(--tx3);font-size:.75rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin:.2rem 0 .7rem}
 .dlg .row{display:flex;align-items:center;gap:.7rem;min-height:2.2rem}
-.dlg .row .name{width:9rem;display:flex;align-items:center;gap:.55rem;color:var(--tx)}
+.dlg .row .name{width:9rem;flex:none;display:flex;align-items:center;gap:.55rem;color:var(--tx)}
 .dlg .row .ctl{display:flex;align-items:center;gap:.5rem}
 .dlg .foot{display:flex;align-items:center;gap:.6rem;padding:.8rem 1.2rem;border-top:1px solid var(--bd)}
 .dlg .foot .grow{flex:1}

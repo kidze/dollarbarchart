@@ -810,7 +810,7 @@
           s.info.outs.forEach(function(sp, i){
             if (sp.kind !== 'plot' || !(disp(sp) & 8) || (s.style[i] && s.style[i].hide)) return;
             var q = at(s, i, j);
-            html += q ? '<b style="color:' + (shows(q.c) ? solid(q.c) : 'var(--tx3)') + '">' + esc(fmt(s, q.v)) + '</b>' : '<b class="na">∅</b>';
+            html += q ? '<b style="color:' + (shows(q.c) ? solid(q.c) : 'var(--cmut)') + '">' + esc(fmt(s, q.v)) + '</b>' : '<b class="na">∅</b>';
           });
         }
         var sv = row.querySelector('.sv');
