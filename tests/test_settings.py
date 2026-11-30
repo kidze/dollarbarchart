@@ -56,7 +56,7 @@ def test_settings_cases():
             print("skipped: no Chromium-based browser")
             return
     failed = [c for c in cases if not c["ok"]]
-    assert len(cases) >= 9, f"only {len(cases)} cases ran"
+    assert len(cases) >= 11, f"only {len(cases)} cases ran"
     assert not failed, "\n\n".join(f"{c['name']}:\n{c.get('msg', '')}" for c in failed)
 
 
