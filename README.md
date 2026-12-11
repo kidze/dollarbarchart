@@ -97,6 +97,20 @@ amount of market activity. TradingView does not draw them, so this does.
   none of them makes the price axis wider. Pine v4 to v6 indicators drawn on the price chart run; not yet:
   data from another symbol or time frame (`request.security`), arrays, boxes, tables, indicators in a pane of
   their own, strategies.
+* **Alerts to Telegram** (bell in the top bar, `Alt+A`). Select a trend line or a horizontal line and click the
+  bell in its toolbar (or press `Alt+A`): it alerts when the price crosses the line (crossing, up only or down
+  only; once, or at most once per bar). A trend line's level is read on the bar set it was drawn on, on its
+  scale (straight in log price on a log chart), and runs on past the line's ends; wicks count. A line with an
+  alert shows a bell at its right end. **Speed** (in the list) alerts when a market trades unusually fast: the
+  dollars of the last 5, 15, 30 or 60 minutes against the median of the same stretch over the 30 days before.
+  The default, 40× over 15 minutes, fired on BTC on 10 Oct 2025 and 19 Aug 2026, about five times a year; the
+  dialog counts how often the chosen setting would have fired in the past year. It says which way the price
+  went ("crashing", "squeezing up"), how far, and how many bars closed. To connect Telegram, make a bot with
+  @BotFather (`/newbot`), paste its token in Alerts → Telegram, then press Start in the bot; the token stays
+  in `data/notify.json`. Messages that cannot be sent are retried for half an hour; the Log tab shows each one.
+  With **Watch when the app is closed** on (the default), the server keeps running after the window is closed
+  while an alert is on and Telegram is connected, and does nothing else; it stops once no alert is on. It does
+  not start by itself: alerts are watched while the computer is on and the app has been opened since.
 * **Auto scale leaves an abnormal candle's far end out.** One wick to a tenth of a cent (a bad fill, a flash
   crash on one exchange), or the first bar of a long history (years of prices in one candle), would squeeze
   every other candle into a strip. Auto scale fits the candles on screen without that far end: it runs off
@@ -114,8 +128,8 @@ amount of market activity. TradingView does not draw them, so this does.
   opacity slider). **Presets** set all of it at once: Dark (the default) or Light (a white chart). The legend at
   the top left follows the chart: the scales' text color and font, a halo in the background color. Changes
   preview live; Cancel puts the chart back.
-* **Nothing runs while the window is closed.** Downloads happen only while the app is open; two minutes
-  after the window is closed the server writes what it has to disk and exits. The next launch resumes. A
+* **Nothing runs while the window is closed** (but alerts, above). Downloads happen only while the app is
+  open; two minutes after the window is closed the server writes what it has to disk and exits. The next launch resumes. A
   window left open but hidden, minimized or asleep (Edge slows or stops its requests) keeps the server: it
   looks for a visible Edge or Chrome window titled "… kidze chart" before it stops.
 * A **watchlist** (☆ next to the ticker) is downloaded in the background while the app is open, so those
@@ -142,7 +156,8 @@ Needs Python 3.10+ with `numpy`, `pandas` and `pyarrow` (`pip install -r require
 Candles are stored per market in `data/` (about 16 MB per market-year; the full BTC perpetual history is
 ~110 MB). `data/watchlist.json` holds the watchlist; edit it or use the ☆ button. Your drawings are in
 `data/drawings.json`, the chart settings in `data/settings.json` and the indicators loaded from a file in
-`data/indicators/`. `data/used.json` notes when each market file was last on screen (for the 30-day clean-up).
+`data/indicators/`, the alerts and what they sent in `data/alerts.json`, the Telegram bot in `data/notify.json`.
+`data/used.json` notes when each market file was last on screen (for the 30-day clean-up).
 
 Every file in `data/` is written to a temporary file, forced to the disk, then swapped in, so a crash or a
 power cut leaves either the old version or the new one. A market file that is damaged anyway (for example
@@ -169,7 +184,8 @@ Time bars are the usual candles with weeks starting Monday 00:00 UTC and months 
 | `venues.py` | the other exchanges' 1-minute candles (Binance archive + REST + websocket, OKX, Coinbase, Bitstamp, Kraken archive + trades + OHLC, KuCoin, Bitfinex with its coarser candles for minute holes, and Bybit wrapped alike); one parquet per series in `data/<exchange>_<symbol>.parquet`; resumable syncs; which market means a ticker on each exchange |
 | `combined.py` | the merge (dollars summed, dollar-weighted median prices), the repair of bad prints no second exchange confirms, and the same-coin history check |
 | `bars.py` | dollar bars and time bars from the candles, incrementally as new minutes arrive; per-market size menu |
-| `server.py` | local HTTP server: `/bars?m=&k=` (full history of the set shown), `/live?m=` (last bars + forming bar), `/search?q=`, `/pick?t=`, `/watchlist`, `/drawings?m=`, `/settings`, `/scripts`, `/static/…`, `/ping`, `/restart`; one download worker (on-screen market first, then depth probes, then the watchlist, then the daily clean-up of data not opened for 30 days); idle exit |
+| `server.py` | local HTTP server: `/bars?m=&k=` (full history of the set shown), `/live?m=` (last bars + forming bar), `/search?q=`, `/pick?t=`, `/watchlist`, `/drawings?m=`, `/settings`, `/scripts`, `/alerts`, `/alerts/preview`, `/static/…`, `/ping`, `/restart`; one download worker (on-screen market first, then depth probes, then the watchlist, then the daily clean-up of data not opened for 30 days); idle exit |
+| `alerts.py` | price-line and speed alerts: checked on every live update, sent to Telegram from a queue that retries; the past year's count for a speed setting |
 | `userdata.py` | saved drawings (per market), chart settings and indicators loaded from a file, written crash-safe like the candles; only the app's own page may change them |
 | `index.html` | the page layout: top bar, drawing toolbar, chart |
 | `static/app.js` | loading and live-updating the chart, ticker picker, watchlist, stats, legend, update banner |
@@ -178,10 +194,11 @@ Time bars are the usual candles with weeks starting Monday 00:00 UTC and months 
 | `static/pine.js` | the Pine Script engine: reads a script and runs it bar by bar, in a worker, the forming bar again on each change |
 | `static/scripts.js` | the indicators loaded from a file: loading and checking, their menu entries, legend rows and settings, and drawing what they output |
 | `static/settings.js` | the chart settings dialog (candles, the price line, background, grid lines, the scales' text and lines, Dark / Light presets) |
+| `static/alerts.js` | the alerts list (alerts, log, Telegram), the line and speed alert dialogs, the bell on a line |
 | `static/window.js` | the app window's size and place, remembered between launches |
 | `static/ui.js`, `static/app.css` | color picker, menus, dialogs; the page's styles |
 | `lightweight-charts.js` | TradingView Lightweight Charts v5.2.1, vendored (Apache-2.0, logo must stay) |
-| `tests/` | bar-cutting, search, crash-safety, saved-drawings and exchange/merge tests: `python tests/test_bars.py`, `python tests/test_markets.py`, `python tests/test_storage.py`, `python tests/test_userdata.py`, `python tests/test_venues.py`, `python tests/test_combined_server.py`, `python tests/test_exchange_charts.py` (one exchange's chart, the search list, the clean-up); the Pine engine and the loaded indicators in a headless Edge or Chrome: `python tests/test_pine.py`, `python tests/test_scripts.py`, and the chart settings: `python tests/test_settings.py` (or `pytest`) |
+| `tests/` | bar-cutting, search, crash-safety, saved-drawings and exchange/merge tests: `python tests/test_bars.py`, `python tests/test_markets.py`, `python tests/test_storage.py`, `python tests/test_userdata.py`, `python tests/test_venues.py`, `python tests/test_combined_server.py`, `python tests/test_exchange_charts.py` (one exchange's chart, the search list, the clean-up), `python tests/test_alerts.py` (alerts, with a stand-in Telegram); the Pine engine and the loaded indicators in a headless Edge or Chrome: `python tests/test_pine.py`, `python tests/test_scripts.py`, and the chart settings: `python tests/test_settings.py` (or `pytest`) |
 
 Market keys are `all:TICKER` (the combined chart), `<exchange>:<symbol>` for one exchange's market, the
 symbol spelled as that exchange spells it (`binance:spot:BTCUSDT`, `okx:BTC-USDT-SWAP`, `coinbase:BTC-USD`),

@@ -484,6 +484,7 @@
 
   // ---------------------------------------------------------------- update banner: page-only changes reload, code changes restart the server in place
   function checkUpdate(m){
+    if (app.alerts) app.alerts.onMeta(m);                          // (every answer says whether the alerts changed)
     if (restarting) return;
     if (!m || !m.update) { if (update) { update = null; $('banner').className = ''; draw.refresh(); } return; }
     update = m.update;
@@ -598,9 +599,11 @@
   app.fitRange = fitRange;
   app.market = function(){ return market; };
   app.marketInfo = function(){ return meta && meta.market; };
-  app.fmtP = fmtP; app.fmtT = fmtT; app.fmtHrs = fmtHrs;
+  app.fmtP = fmtP; app.fmtT = fmtT; app.fmtHrs = fmtHrs; app.fmtD = fmtD;
   app.mode = function(){ return mode; };
   app.tf = function(){ return tf; };
+  app.setKey = key;                                              // the bar set on screen: 'd:440000000', 'a:6', 't:1D'
+  app.logScale = function(){ return chart.priceScale('right').options().mode === 1; };
 
   store.load().then(function(){
     app.win = DBCWindow(store);                                   // the app window back to its last size and place
@@ -610,6 +613,7 @@
     scripts = app.scripts = DBCScripts(app);                      // before the drawings: what indicators draw goes under them
     draw = app.draw = DBCDraw(app);
     ind = app.ind = DBCIndicators(app);
+    app.alerts = DBCAlerts(app);
     wire();
     history.replaceState(null, '', '#' + market);
     draw.setMarket(market);
