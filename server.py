@@ -16,6 +16,10 @@ runs when no window is open: two minutes after the last page request, when no ch
 screen either (window_open: a hidden or sleeping window asks rarely or never, but it is still there), the
 worker is told to stop, everything is written to disk and the process exits; the next launch resumes.
 
+Alerts (alerts.py) are the one exception: a market with an alert switched on is kept loaded and live like the one on
+screen, and while there are such alerts and Telegram is connected the server stays when the window closes, doing
+only that (no downloads, no lists, no clean-up) until the window is back or the alerts are off.
+
 It also watches its own source files: once they have stopped changing for a minute, /live carries an
 `update` notice and the page shows a banner. "Update now" reloads the page if only the page changed, or
 calls /restart, which hands the port to a fresh copy of this server and exits; the page reconnects and
@@ -33,6 +37,8 @@ reloads by itself.
   /settings     the chart's saved look (GET), or change some of its keys (POST {"settings": {key: value, ...}})
   /scripts      the indicators loaded from a file, with their source (GET), or keep / remove one
                 (POST {"add": {"name", "file", "source"}} or {"delete": id}); see userdata.py
+  /alerts       the alerts, what fired, the Telegram connection (GET), or change one of them (POST, see alerts.change)
+  /alerts/preview?m=&win=&k=&set=   how often a speed alert would have fired over the past year
   /static/<f>   the page's scripts and styles
   /ping, /restart
 """
@@ -53,6 +59,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import numpy as np
 import pandas as pd
 
+import alerts as A
 import bars as B
 import bybit_sync as X
 import combined as C
@@ -73,7 +80,7 @@ KEEP_LOADED = 3
 WATCH_STALE_S = 86_400
 QUIET_S = 60                                                     # an update is offered only after the source files stopped changing for this long
 DEFAULT_MARKET = "all:BTC"
-CORE = ["server.py", "bars.py", "bybit_sync.py", "markets.py", "userdata.py", "venues.py", "combined.py", "index.html", "lightweight-charts.js"]
+CORE = ["server.py", "bars.py", "bybit_sync.py", "markets.py", "userdata.py", "venues.py", "combined.py", "alerts.py", "index.html", "lightweight-charts.js"]
 REBUILD_S = 300                                                  # a combined market is re-merged this often while its history downloads
 PRICE_BAND = 0.10                                                # a series whose price is further than this from the reference is another coin
 LIVE_GAP_S = 100                                                 # an exchange unanswered this long missed minutes its 3-minute poll no longer covers
@@ -99,7 +106,8 @@ STATE = {"markets": {}, "stop": False, "restarting": False, "last_req": time.tim
          "build": {}, "update": None, "candidate": None, "candidate_at": 0.0,
          "index": None, "index_status": "loading instruments", "index_first": {}, "index_raw": None, "index_dirty": False,
          "index_stale": False, "index_fetched": 0.0, "index_retry_at": 0.0, "scan_failed": set(), "bg_retry_at": 0.0,
-         "watchlist": [], "watch_done": set(), "sweep_at": float("inf")}
+         "watchlist": [], "watch_done": set(), "sweep_at": float("inf"),
+         "away": False}                                          # no window and no requests: running for the alerts only
 USED = {"files": {}, "swept": 0.0, "dirty": False}               # data/used.json: file name -> when a chart drawn from it was last on screen
 LOCK = threading.RLock()
 GEN = itertools.count(int(time.time() * 1000))                   # every build of a market's bar sets takes the next number (Market.gen):
@@ -263,6 +271,7 @@ def restart() -> None:
     STATE["stop"] = True
     WORKER_DONE.wait(30)
     persist_all()
+    A.flush()
     SRV.shutdown()                                               # serve_forever() returns in the main thread, see main()
 
 
@@ -299,6 +308,36 @@ def touch(key: str) -> Market:
 
 def on_screen(m: Market, now=None) -> bool:
     return (now or time.time()) - m.last_req < LOOK_S
+
+
+def wanted(m: Market, now=None) -> bool:
+    """On screen, or an alert watches it: either way it stays loaded and live."""
+    return on_screen(m, now) or m.key in A.markets()
+
+
+def alert_markets() -> None:
+    """Every market an alert watches is known to the worker (it loads them like one asked for, after those on screen)."""
+    for key in A.markets():
+        with LOCK:
+            if key in STATE["markets"]:
+                continue
+            try:
+                parse_key(key)
+            except ValueError:
+                continue
+            m = STATE["markets"][key] = Market(key)
+            m.last_req = time.time() - LOOK_S                    # (not on screen: the alert's own)
+        log(f"{key}: watched for an alert")
+
+
+def alert_name(key: str) -> str:
+    """A market as an alert's message names it: "BTC" (the combined chart), "BTC Binance perp"."""
+    try:
+        info = market_info(key)
+    except Exception:
+        return key
+    t = info.get("ticker") or key
+    return t if info.get("kind") == "all" else f"{t} {info.get('venue') or ''} {info.get('kind') or ''}".replace("  ", " ").strip()
 
 
 def persist(m: Market) -> None:
@@ -355,7 +394,7 @@ def evict() -> None:
         loaded.sort(key=lambda m: m.last_req)
         victims = [m for m in loaded[:-KEEP_LOADED]] if len(loaded) > KEEP_LOADED else []
     for m in victims:
-        if not on_screen(m):
+        if not wanted(m):
             unload(m)
 
 
@@ -438,7 +477,7 @@ def market_info(key: str) -> dict:
 def meta_of(m: Market) -> dict:
     out = dict(m.meta, gen=m.gen, sync=m.sync, progress=m.progress, updated=m.updated, live_err=m.live_err[:120], notice=m.notice,
                build=build_tag(STATE["build"]), update=STATE["update"], market=market_info(m.key),
-               index_status=STATE["index_status"], source=source_text(m))
+               index_status=STATE["index_status"], source=source_text(m), alerts=A.rev())
     if m.from_series:
         out["venues"] = [{k: s.get(k) for k in ("label", "status", "pct", "n", "first", "exact", "note")} for s in (m.venues or [])]
     return out
@@ -574,6 +613,15 @@ def next_job(current=None):
                 if cur in looked and best.last_req - cur.last_req < 2 * POLL_S:
                     return current
             return ("market", best.key)
+        alerted = A.markets()                                    # then the markets alerts watch (loaded, caught up, live)
+        due = sorted((m for m in STATE["markets"].values()
+                      if m.key in alerted and m.sync in ("queued", "loading", "backfilling") and m.retry_at <= now), key=lambda m: m.key)
+        if due:
+            if current and current[0] == "market" and any(m.key == current[1] for m in due):
+                return current
+            return ("market", due[0].key)
+        if STATE["away"]:
+            return None                                          # nobody is looking: nothing but what the alerts need
         if now < STATE["bg_retry_at"]:
             return None
         if STATE["index_stale"] and now >= STATE["index_retry_at"]:
@@ -1186,7 +1234,7 @@ def watch_job(ticker: str) -> None:
         STATE["watch_done"].add(ticker)
     if m.sync.startswith("failed"):
         STATE["watch_done"].add(ticker)
-    if not on_screen(m) and m.cd is not None:
+    if not wanted(m) and m.cd is not None:
         unload(m)
 
 
@@ -1264,8 +1312,9 @@ def sweep(now=None) -> list:
             keep.update(V.path(s["venue"], s["symbol"]).name for s in ticker_series(t))
         with LOCK:
             markets = list(STATE["markets"].values())
+        alerted = A.markets()
         for m in markets:
-            if m.cd is not None or m.sync in ("loading", "backfilling") or now - m.last_req < SWEEP_S:
+            if m.cd is not None or m.sync in ("loading", "backfilling") or now - m.last_req < SWEEP_S or m.key in alerted:
                 keep.update(p.name for p in files_of(m))
             else:
                 idle.append((m, [p.name for p in files_of(m)]))
@@ -1354,15 +1403,23 @@ def worker() -> None:
 
 # ---------------------------------------------------------------- live polling of what is on screen
 
+def check_alerts(m: Market) -> None:
+    """After a poll brought a market's newest minutes: its alerts look at them. Never raises."""
+    try:
+        A.check(m, LOCK)
+    except Exception as e:
+        log(f"{m.key}: alerts check failed: {type(e).__name__}: {e}")
+
+
 def live_loop() -> None:
     while not STATE["stop"]:
         time.sleep(POLL_S)
         now = time.time()
         for m in list(STATE["markets"].values()):
-            if on_screen(m, now):
+            if wanted(m, now):
                 mark_used(m, now)
             downloading = m.from_series and m.sync == "backfilling" and m.sets is not None   # a long download: the newest
-            if (m.sync != "live" and not downloading) or m.cd is None or not on_screen(m, now) or not m.cd.n:   # minutes stay live
+            if (m.sync != "live" and not downloading) or m.cd is None or not wanted(m, now) or not m.cd.n:   # minutes stay live
                 continue
             if downloading:
                 try:
@@ -1375,6 +1432,7 @@ def live_loop() -> None:
                                 m.meta["last"] = int(m.cd.ts[m.cd.n - 1] // 1000)
                                 m.meta["n_candles"] = int(m.cd.n)
                                 m.updated = time.time()
+                        check_alerts(m)
                 except Exception as e:
                     m.live_err = type(e).__name__
                 continue
@@ -1413,6 +1471,7 @@ def live_loop() -> None:
                     m.updated = time.time()
                 m.live_err = err
                 check_sizes(m, now)
+                check_alerts(m)
             except Exception as e:                               # network blip: keep serving what we have
                 m.live_err = type(e).__name__
 
@@ -1490,13 +1549,18 @@ def window_open() -> bool:
         return False
 
 
-def should_exit(now: float) -> bool:
-    """Two minutes without a request and no chart window on the screen: nobody is looking."""
+def nobody_looking(now: float) -> bool:
+    """Two minutes without a request and no chart window on the screen."""
     return now - STATE["last_req"] > IDLE_EXIT_S and not STATE["restarting"] and not window_open()
 
 
+def should_exit(now: float) -> bool:
+    """Nobody is looking, and no alert needs watching (alerts switched on and a way to send them)."""
+    return not A.keep_running() and nobody_looking(now)
+
+
 def watchdog() -> None:
-    prev, quiet = time.time(), False
+    prev, quiet = time.time(), None
     last_persist = time.time()
     while True:
         time.sleep(10)
@@ -1506,27 +1570,35 @@ def watchdog() -> None:
                 STATE["last_req"] = now
             prev = now
             check_update()
+            alert_markets()
             if now - last_persist > 900:
                 persist_all()
                 last_persist = now
         except Exception as e:
             log(f"watchdog: {type(e).__name__}: {e}")
         idle = now - STATE["last_req"]
-        if should_exit(now):
+        away = nobody_looking(now)
+        STATE["away"] = away
+        if away and not A.keep_running():
             log(f"no page for {int(idle)} s and no chart window, stopping")
             STATE["stop"] = True
             try:
                 WORKER_DONE.wait(30)
                 persist_all()
+                A.flush()
             finally:
                 log("exiting")
                 os._exit(0)
+        elif away:
+            if quiet != "away":                                  # (said once per quiet spell)
+                log(f"no chart window: staying to watch {len(A.markets())} market(s) for alerts, nothing else")
+            quiet = "away"
         elif idle > IDLE_EXIT_S and not STATE["restarting"]:
-            if not quiet:                                        # (said once per quiet spell)
+            if quiet != "open":
                 log(f"no request for {int(idle)} s, but the chart window is open (hidden or asleep): staying")
-            quiet = True
+            quiet = "open"
         else:
-            quiet = False
+            quiet = None
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1577,6 +1649,19 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.js({"settings": U.get_settings()})
             if p == "/scripts":
                 return self.js({"scripts": U.list_scripts()})
+            if p == "/alerts":
+                return self.js(A.view(full_log=bool(q.get("log"))))
+            if p == "/alerts/preview":
+                key = q.get("m", [DEFAULT_MARKET])[0]
+                parse_key(key)
+                m = STATE["markets"].get(key)
+                if m is None:
+                    raise ValueError("that chart is not open")
+                try:
+                    win, k = int(q.get("win", ["15"])[0]), float(q.get("k", ["40"])[0])
+                except ValueError:
+                    raise ValueError("bad window or threshold")
+                return self.js(A.preview(m, LOCK, win, k, q.get("set", [None])[0]))
             if p == "/ping":
                 if STATE["stop"]:                                # winding down: a launcher must start a fresh copy
                     return self.js({"ok": False, "stopping": True, "pid": os.getpid()}, 503)
@@ -1670,6 +1755,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 if "delete" in body:
                     return self.js({"ok": True, "deleted": U.delete_script(body["delete"])})
                 raise ValueError('send {"add": {name, file, source}} or {"delete": id}')
+            if p == "/alerts":
+                out = A.change(body)
+                alert_markets()                                  # a new alert's market starts loading now
+                return self.js(dict(out, ok=True, rev=A.rev()))
             self.js({"error": "not found"}, 404)
         except ValueError as e:
             self.js({"error": str(e)}, 400)
@@ -1747,6 +1836,10 @@ def ticker_group(ticker: str, bybit: list, listed: list, on_disk: set) -> dict:
             "markets": markets}
 
 
+A.market_name = alert_name
+A.get_drawings = lambda key: U.get_drawings(key)[0]
+
+
 def migrate() -> None:
     """v2 kept one file, data/bybit_btcusdt_1m.parquet; give it its v3 name."""
     old = X.DATA / "bybit_btcusdt_1m.parquet"
@@ -1775,9 +1868,12 @@ def main() -> None:
     STATE["started"] = time.time()                               # (the port may have been waited for)
     load_used()
     STATE["sweep_at"] = max(STATE["started"] + SWEEP_DELAY_S, USED["swept"] + SWEEP_S)
+    A.load()
+    alert_markets()
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=live_loop, daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
+    threading.Thread(target=A.outbox_loop, daemon=True).start()   # (sends until the process ends; see A.flush)
     log(f"serving http://127.0.0.1:{PORT}/ (pid {os.getpid()}, build {build_tag(STATE['build'])}, watchlist {', '.join(STATE['watchlist'])})")
     try:
         SRV.serve_forever()
