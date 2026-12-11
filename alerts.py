@@ -170,10 +170,19 @@ def view(full_log: bool = False) -> dict:
         for a in _data["alerts"]:
             r = _run.get(a["id"], {})
             out.append(dict(a, now={k: r.get(k) for k in ("level", "price", "ratio", "normal", "state") if k in r}))
-        return {"alerts": out, "log": _data["log"][-(LOG_KEEP if full_log else 50):],
-                "telegram": {"bot": t.get("bot"), "who": t.get("who"), "connected": bool(t.get("token") and t.get("chat")),
-                             "pending": bool(t.get("token") and not t.get("chat"))},
-                "background": _conf.get("background", True) is not False, "rev": _rev[0]}
+        res = {"alerts": out, "log": _data["log"][-(LOG_KEEP if full_log else 50):],
+               "telegram": {"bot": t.get("bot"), "who": t.get("who"), "connected": bool(t.get("token") and t.get("chat")),
+                            "pending": bool(t.get("token") and not t.get("chat"))},
+               "background": _conf.get("background", True) is not False, "rev": _rev[0]}
+    names = {}                                                   # (named outside the lock: the server's lookups take its own)
+    for a in out:
+        if a["market"] not in names:
+            try:
+                names[a["market"]] = market_name(a["market"])
+            except Exception:
+                names[a["market"]] = a["market"]
+        a["name"] = names[a["market"]]
+    return res
 
 
 def _clean(a: dict, old: dict = None) -> dict:

@@ -246,3 +246,30 @@ input[type=checkbox]{width:1rem;height:1rem;accent-color:var(--acc);margin:0}
 .cpick .op .track i{position:absolute;inset:0;border-radius:.4rem}
 .cpick .op .knob{position:absolute;top:50%;width:1rem;height:1rem;border-radius:50%;background:#fff;border:2px solid #555;transform:translate(-50%,-50%);pointer-events:none}
 .cpick .op input{width:3.3rem;background:var(--bg);color:var(--tx);border:1px solid var(--bd2);border-radius:.3rem;padding:.15rem .3rem;font:inherit;text-align:right}
+
+/* alerts: the top bar's bell, the list, the dialogs */
+#bAlert.on{color:var(--acc2)}
+.dlg.alerts{width:46rem}
+.dlg .mut{color:var(--tx3);margin-left:.5rem;font-size:.88rem;font-weight:400}
+.dlg .al-now .ctl b{font-variant-numeric:tabular-nums}
+.dlg .al-top{margin-bottom:.35rem;min-height:2.4rem}
+.dlg .al-top .grow{flex:1}
+.al-list{display:flex;flex-direction:column}
+.al-row,.al-log{display:flex;align-items:center;gap:.6rem;padding:.32rem .2rem;border-bottom:1px solid var(--bd);font-size:.92rem}
+.al-row .what{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--tx2)}
+.al-row .what b{color:var(--tx);margin-right:.3rem}
+.al-row.off .what,.al-row.off .what b{color:var(--tx3)}
+.al-row .now{flex:none;color:var(--tx2);font-variant-numeric:tabular-nums;font-size:.86rem}
+.al-row .now.bad,.al-log .bad{color:var(--dn)}
+.al-log{align-items:baseline}
+.al-log .ok{color:var(--up)}
+.al-log .when{flex:none;color:var(--tx3);font-variant-numeric:tabular-nums;font-size:.85rem}
+.al-log .what{flex:1;min-width:0;display:flex;flex-direction:column;gap:.1rem}
+.al-log .what .mut{margin-left:0}
+.ib{flex:none;width:1.75rem;height:1.75rem;padding:0;border:0;border-radius:.3rem;background:transparent;color:var(--tx3);cursor:pointer;display:flex;align-items:center;justify-content:center}
+.ib:hover{background:var(--s3);color:var(--tx)}
+.ib.rm:hover{color:var(--dn)}
+.ib svg{width:1.25rem;height:1.25rem}
+a.btn{text-decoration:none;display:inline-block}
+.btn:disabled{opacity:.5;cursor:default}
+.dlg .al-pick,.dlg input.num.al-pick{width:10rem;box-sizing:border-box}

@@ -54,6 +54,7 @@
     return s;
   }
   var DASHES = [[], [7, 5], [2, 3]];                             // solid, dashed, dotted (scaled by width)
+  var BELL_D = 'M14 5.5a5.5 5.5 0 0 0-5.5 5.5v4.2L6.5 18.5h15l-2-3.3V11A5.5 5.5 0 0 0 14 5.5zM11.8 21a2.3 2.3 0 0 0 4.4 0';   // an alert's bell (28 x 28)
   var $ = UI.$;
 
   window.DBCDraw = function(app){
@@ -326,11 +327,25 @@
       });
       paintMark(ctx, hr, vr);
     }
+    // A line with an alert: a small bell at its right end (filled while the alert is on, an outline once it is off)
+    var bellPath = null;
+    function paintBell(ctx, size, q, on){
+      var e = q.sp[1].x >= q.sp[0].x ? q.sp[1] : q.sp[0];
+      if (e.x < 0 || !window.Path2D) return;
+      if (!bellPath) bellPath = new Path2D(BELL_D);
+      var px = 15, x = Math.max(0, Math.min(size.width - px - 2, e.x + 4)), y = Math.max(0, Math.min(size.height - px - 2, e.y - px - 3));
+      ctx.save(); ctx.translate(x, y); ctx.scale(px / 22, px / 22); ctx.translate(-3, -3);
+      ctx.lineJoin = 'round'; ctx.lineWidth = 2; ctx.strokeStyle = on ? q.solid : 'rgba(128,128,128,0.85)';
+      if (on) { ctx.fillStyle = q.solid; ctx.fill(bellPath); }
+      ctx.stroke(bellPath); ctx.restore();
+    }
     function paintLabels(ctx, size, list){                       // CSS pixels: text keeps the page's font size
       function seen(p){ return p.x >= -1 && p.x <= size.width + 1 && p.y >= -1 && p.y <= size.height + 1; }   // labels follow their end off screen
       list.forEach(function(q){
         var d = q.d, s = d.style, a = q.a, b = q.b;
         if (q.fib) { paintFibLabels(ctx, size, q); return; }
+        var bell = q.sp && app.alerts ? app.alerts.bell(d) : null;
+        if (bell) paintBell(ctx, size, q, bell === 'on');
         if (s.labels) {
           if (seen(a)) label(ctx, size, app.fmtP(d.points[0].p), a.x, a.y, q.solid, q.ink, a.x > b.x, a.y < b.y);
           if (seen(b)) label(ctx, size, app.fmtP(d.points[1].p), b.x, b.y, q.solid, q.ink, b.x > a.x, b.y < a.y);
@@ -560,7 +575,8 @@
       gear: '<svg viewBox="0 0 28 28"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="14" cy="14" r="3"/><path d="M14 5l1.5 2.4 2.8-.6.8 2.7 2.6 1.1-.7 2.7 1.9 2.1-2 1.9.5 2.8-2.7.7-1.2 2.6-2.7-.8L14 23l-1.6-2.3-2.7.8-1.2-2.6-2.7-.7.5-2.8-2-1.9 1.9-2.1-.7-2.7 2.6-1.1.8-2.7 2.8.6z"/></g></svg>',
       lock: '<svg viewBox="0 0 28 28"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="8.5" y="13" width="11" height="8.5" rx="1.5"/><path d="M11 13v-3a3 3 0 0 1 6 0v3"/></g></svg>',
       unlock: '<svg viewBox="0 0 28 28"><g fill="none" stroke="currentColor" stroke-width="1.4"><rect x="8.5" y="13" width="11" height="8.5" rx="1.5"/><path d="M11 13v-3a3 3 0 0 1 6-.5"/></g></svg>',
-      trash: '<svg viewBox="0 0 28 28"><g fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 9.5h12M12 9.5v-2h4v2M9.5 9.5l.9 11.5h7.2l.9-11.5"/></g></svg>'
+      trash: '<svg viewBox="0 0 28 28"><g fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 9.5h12M12 9.5v-2h4v2M9.5 9.5l.9 11.5h7.2l.9-11.5"/></g></svg>',
+      bell: '<svg viewBox="0 0 28 28"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="' + BELL_D + '"/></g></svg>'
     };
     function lineSvg(width, dash, css){
       var da = DASHES[dash].map(function(v){ return v * Math.max(1, width * 0.75); }).join(' ');
@@ -578,6 +594,7 @@
               : fib ? '' : '<button data-a="color" title="Line color">' + sw(s.color) + '</button>') +
         '<button data-a="width" title="' + lt + ' width">' + lineSvg(Math.min(s[wk], 4), 0, 'width:1.6rem') + '<span>' + s[wk] + 'px</span></button>' +
         '<button data-a="dash" title="' + lt + ' style">' + lineSvg(2, s[dk], 'width:1.8rem') + '</button>' +
+        (d.type === 'trendline' && app.alerts ? '<button data-a="alert" class="' + (app.alerts.bell(d) === 'on' ? 'on' : '') + '" title="Alert (Alt+A)">' + ICON.bell + '</button>' : '') +
         '<button data-a="settings" title="Settings">' + ICON.gear + '</button>' +
         '<button data-a="lock" class="' + (locked ? 'on' : '') + '" title="' + (locked ? 'Unlock' : 'Lock') + '">' + (locked ? ICON.lock : ICON.unlock) + '</button>' +
         '<button data-a="delete" title="Remove (Delete)">' + ICON.trash + '</button>';
@@ -608,6 +625,7 @@
         else UI.menu(b, ['Line','Dashed line','Dotted line'].map(function(n, i){ return {html: lineSvg(2, i) + n, on: d.style[k] === i, onClick: function(){ set(i); }}; }));
       }
       else if (a === 'settings') openSettings(d);
+      else if (a === 'alert') { if (app.alerts) app.alerts.openLine(d); }
       else if (a === 'lock') { remember(); d.locked = !d.locked; changed(); }
       else if (a === 'delete') remove(d);
     });
@@ -861,6 +879,8 @@
       setMarket: setMarket,
       refresh: function(){ requestUpdate(); if (selected) toolbar(); },
       flush: flush,
+      selected: function(){ return selected; },                  // (alerts: Alt+A sets one on the selected line)
+      find: function(id){ return items.filter(function(d){ return d.id === id; })[0] || null; },
       _state: function(){ return {tool:tool, items:items, selected:selected && selected.id, undo:undo.length, redo:redo.length, placing:!!placing,
                                   magnet: !!ui.magnet, mark: mark, hover: hover && hover.id,
                                   loaded: !!(mk && mk.loaded), rev: mk && mk.rev, failed: mk && mk.failed, left: left.length}; },   // tests, console

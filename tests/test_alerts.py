@@ -445,6 +445,7 @@ def test_http_routes():
             assert call("/alerts", {"telegram": {"token": TOKEN}}) == (200, {"ok": True, "bot": "test_alerts_bot", "rev": A.rev()})
             st, j = call("/alerts")
             assert TOKEN not in json.dumps(j) and j["telegram"]["pending"]
+            assert j["alerts"][0]["name"] == "ZZZ"                 # the list names each alert's market, as its messages do
             assert call("/alerts", {"background": False})[0] == 200 and call("/alerts")[1]["background"] is False
             assert call("/alerts/preview?m=all:NOTOPEN&win=15&k=40")[0] == 400
             assert call("/alerts", {"delete": aid})[1]["deleted"] == 1
